@@ -5803,7 +5803,7 @@ MovementTab:Toggle({
 
 MovementTab:Slider({
     Title = "Walkspeed Multiplier",
-    Step = 1,
+    Step = 0.5,
     Value = { Min = 1, Max = 6, Default = WalkspeedModifier.value },
     Flag = "WalkspeedValue",
     Callback = function(value)
