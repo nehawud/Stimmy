@@ -295,24 +295,6 @@ local function stopHold()
     end
 end
 
--- Once food is full, step a short distance away from the source so the
--- character is no longer inside its eat interaction range.
-local function nudgeAwayFrom(sourcePosition)
-    local root = getRoot()
-    if not root then return end
-    stopHold()
-    local offset = root.Position - sourcePosition
-    local direction = Vector3.new(offset.X, 0, offset.Z)
-    if direction.Magnitude < 0.1 then
-        local look = root.CFrame.LookVector
-        direction = Vector3.new(-look.X, 0, -look.Z)
-    end
-    if direction.Magnitude < 0.1 then direction = Vector3.new(1, 0, 0) end
-    local target = root.Position + direction.Unit * 3.5
-    root.CFrame = CFrame.new(target) * (root.CFrame - root.CFrame.Position)
-    root.AssemblyLinearVelocity = Vector3.zero
-end
-
 -- holds the character at `pos`; if `face` (a world point) is given, also keeps it looking at that point
 local function startHold(pos, face)
     stopHold()
@@ -751,7 +733,7 @@ local function foodPromptLoop(force, info)
     while active() do
         local v = readStat("Food")
         if not v then leave() return "can't read food stat" end
-        if v >= Config.RefillTarget then nudgeAwayFrom(LastFood or root.Position) stopFoodAction() leave() return "food full" end
+        if v >= Config.RefillTarget then stopFoodAction() leave() return "food full" end
         if not force and shouldYield("Food") then leave() return "paused food, water is low" end
         root = getRoot()
 
@@ -943,7 +925,7 @@ local function foodTerrainLoop(force, info)
     while active() do
         local v = readStat("Food")
         if not v then stopHold() return "can't read food stat", false end
-        if v >= Config.RefillTarget then nudgeAwayFrom(LastFood or (getRoot() and getRoot().Position) or Vector3.zero) stopFoodAction() stopHold() return "food full", false end
+        if v >= Config.RefillTarget then stopFoodAction() stopHold() return "food full", false end
         if not force and shouldYield("Food") then stopHold() return "paused food, water is low", false end
 
         if atSpot then
@@ -1786,7 +1768,7 @@ local function foodCarcassLoop(force, info)
     while active() do
         local food = readStat("Food")
         if not food then stopHold() return "can't read food stat", false end
-        if food >= Config.RefillTarget then nudgeAwayFrom((getRoot() and getRoot().Position) or Vector3.zero) stopFoodAction() stopHold() return "food full", false end
+        if food >= Config.RefillTarget then stopFoodAction() stopHold() return "food full", false end
         if not force and shouldYield("Food") then stopHold() return "paused food, water is low", false end
 
         local from = getRoot().Position
@@ -1827,7 +1809,49 @@ local function foodCarcassLoop(force, info)
                 setStatus("eating carcass")
                 while active() do
                     local current = readStat("Food") or best
-                    if current >= Config.RefillTarget then nudgeAwayFrom(target.pos) stopFoodAction() stopHold() return "food full", false end
+                    if current >= Config.RefillTarget then
+                        stopFoodAction()
+                        stopHold()
+
+                        -- Carnivores retreat 20 studs from the carcass, then head
+                        -- to the nearest terrain-grass point. Grass-eating paths
+                        -- deliberately do not move the character when full.
+                        local retreatRoot = getRoot()
+                        if retreatRoot and active() then
+                            local away = retreatRoot.Position - target.pos
+                            local flatAway = Vector3.new(away.X, 0, away.Z)
+                            if flatAway.Magnitude < 0.1 then
+                                local look = retreatRoot.CFrame.LookVector
+                                flatAway = Vector3.new(-look.X, 0, -look.Z)
+                            end
+                            if flatAway.Magnitude < 0.1 then flatAway = Vector3.new(1, 0, 0) end
+                            local retreatPoint = retreatRoot.Position + flatAway.Unit * 20
+                            setStatus("retreating from carcass")
+                            moveTo(retreatPoint)
+
+                            if active() then
+                                local afterRetreat = getRoot()
+                                if afterRetreat then
+                                    local okGrass, grassPoints = pcall(scanTerrainGrass, afterRetreat.Position)
+                                    if okGrass and #grassPoints > 0 then
+                                        local nearest, nearestDistance
+                                        for _, point in ipairs(grassPoints) do
+                                            local distance = (point - afterRetreat.Position).Magnitude
+                                            if not nearestDistance or distance < nearestDistance then
+                                                nearest, nearestDistance = point, distance
+                                            end
+                                        end
+                                        if nearest then
+                                            local grassGoal = nearest + Vector3.new(0, standOff, 0)
+                                            setStatus("heading to nearest grass")
+                                            moveTo(grassGoal)
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                        return "food full", false
+                    end
                     if current > best + 0.1 then best, lastProgress = current, tick() end
                     if not promptOn("Food", false) or tick() - lastProgress > Config.StallTime then break end
                     if canFire("Food") then fireSafe(info.fire) end
