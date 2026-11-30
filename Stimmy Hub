@@ -1827,6 +1827,7 @@ local function foodCarcassLoop(force, info)
     local standOff = hum and (hum.HipHeight + root.Size.Y / 2) or Config.HeightOffset
     local skipped = {}
     local skippedPlayers = {}
+    local priorityCarcassPosition, priorityCarcassDeadline
     local best, lastProgress = readStat("Food") or 0, tick()
 
     while active() do
@@ -1838,13 +1839,35 @@ local function foodCarcassLoop(force, info)
         local from = getRoot().Position
         local carcasses = findCarcassesAcrossMap()
         local target, targetDistance
+        local priorityCarcass
+        local priorityCarcassDistance
         for _, item in ipairs(carcasses) do
             if item.inst:IsDescendantOf(workspace) and not skipped[item.inst] then
                 local distance = (item.pos - from).Magnitude
                 if not targetDistance or distance < targetDistance then
                     target, targetDistance = item, distance
                 end
+                -- After a player is defeated, eat the carcass created at their
+                -- death location before considering any other food source.
+                if priorityCarcassPosition then
+                    local deathDistance = (item.pos - priorityCarcassPosition).Magnitude
+                    if deathDistance <= 55 and (not priorityCarcassDistance or deathDistance < priorityCarcassDistance) then
+                        priorityCarcass, priorityCarcassDistance = item, deathDistance
+                    end
+                end
             end
+        end
+
+        if priorityCarcass then
+            target = priorityCarcass
+            targetDistance = (priorityCarcass.pos - from).Magnitude
+            priorityCarcassPosition, priorityCarcassDeadline = nil, nil
+        elseif priorityCarcassPosition and priorityCarcassDeadline and tick() < priorityCarcassDeadline then
+            setStatus("waiting for defeated player's carcass")
+            task.wait(0.25)
+            continue
+        else
+            priorityCarcassPosition, priorityCarcassDeadline = nil, nil
         end
 
         -- Player hunting is strictly a hunger-refill target choice. It is only
@@ -1860,12 +1883,17 @@ local function foodCarcassLoop(force, info)
             setStatus("nearer player found, hunting for food")
             State.Searching = false
             refreshNoclip()
-            local wasDefeated = AutoTravelPlayers.hunt(playerTarget, active)
+            local wasDefeated, deathPosition = AutoTravelPlayers.hunt(playerTarget, active)
             State.Searching = true
             refreshNoclip()
             if wasDefeated then
                 skippedPlayers = {}
-                task.wait(0.8)
+                if deathPosition then
+                    priorityCarcassPosition = deathPosition
+                    priorityCarcassDeadline = tick() + 8
+                    setStatus("waiting for defeated player's carcass")
+                end
+                task.wait(0.25)
             else
                 skippedPlayers[playerTarget.player] = true
                 task.wait(0.15)
@@ -5128,12 +5156,16 @@ AutoTravelPlayers = (function()
         while active() and feature.on and LocalPlayer.Character == character
             and character:GetAttribute("AnimalName") == animalName
             and getLocalDiet() == "Carnivore" do
-            if target.player.Character ~= target.character then return true end
+            if target.player.Character ~= target.character then
+                return true, target.root and target.root.Position
+            end
             local targetCharacter = target.player.Character
             local targetHumanoid = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
             local targetRoot = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
             if not targetHumanoid or targetHumanoid.Health <= 0 or not targetRoot then
-                return true
+                local deathPosition = targetRoot and targetRoot.Position
+                    or (target.root and target.root.Position)
+                return true, deathPosition
             end
 
             local myRoot = getRoot()
