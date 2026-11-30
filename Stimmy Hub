@@ -4381,6 +4381,12 @@ do
             if type(value) ~= "string" then return nil end
             value = value:gsub("^%s*(.-)%s*$", "%1")
             if value == "" or #value > 48 then return nil end
+            -- Some distant nameplates briefly replicate a question-mark
+            -- placeholder instead of the actual custom name. Never display
+            -- that placeholder in ESP; keep looking for a real label/attribute.
+            local visibleChars = value:gsub("[%s%p]", "")
+            if visibleChars == "" or visibleChars:match("^%?+$")
+                or value:find("\239\191\189", 1, true) then return nil end
             local lower = value:lower()
             if lower == player.Name:lower() or lower == player.DisplayName:lower() then return nil end
             if lower:find("gallimimus", 1, true) or lower:find("juvenile", 1, true)
