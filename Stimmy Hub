@@ -49,6 +49,7 @@ local Config = {
     UrgentBelow = 50,    -- if the other enabled stat is below this, switch to it
     RefillTarget = 100,  -- keep going until this
     TweenSpeed = 30,     -- studs per second (1-60)
+    AutoTuneTweenSpeed = false,
     HeightOffset = 3,    -- how far above the source to stand
     StandMode = "surface_up",
     NoTeleport = false,
@@ -309,12 +310,38 @@ local function startHold(pos, face)
     end)
 end
 
+-- Learned speeds are kept per animal for this session. The configured Tween Speed
+-- remains the upper limit, so Auto Tune never exceeds the user's chosen setting.
+local AutoTweenSpeeds = {}
+
 local function moveTo(targetPos, ignoreCancel, stopWhen, speed)
-    local spd = speed or Config.TweenSpeed
     local root = getRoot()
     if not root then return false end
+
+    local requestedSpeed = math.max(1, speed or Config.TweenSpeed)
+    local animalName = LocalPlayer.Character and LocalPlayer.Character:GetAttribute("AnimalName")
+    local tuneRecord
+    local autoTune = Config.AutoTuneTweenSpeed and speed == nil
+        and type(animalName) == "string" and animalName ~= ""
+    if autoTune then
+        tuneRecord = AutoTweenSpeeds[animalName]
+        if not tuneRecord then
+            tuneRecord = { speed = requestedSpeed }
+            AutoTweenSpeeds[animalName] = tuneRecord
+        end
+        tuneRecord.speed = math.clamp(tuneRecord.speed, 1, requestedSpeed)
+    end
+
+    local spd = autoTune and tuneRecord.speed or requestedSpeed
+    local startDistance = (root.Position - targetPos).Magnitude
     local t0 = tick()
-    local maxTime = (root.Position - targetPos).Magnitude / spd * 2 + 5
+    -- Allow extra time for adaptive reductions without letting a stuck move run forever.
+    local maxTime = startDistance / (autoTune and math.max(1, requestedSpeed * 0.2) or spd) * 2 + 5
+    local sampleOrigin = root.Position
+    local sampleDirection = (targetPos - root.Position).Magnitude > 0
+        and (targetPos - root.Position).Unit or Vector3.zero
+    local commandedDistance = 0
+    local sampleStarted = tick()
     while alive do
         if State.Cancel and not ignoreCancel then return false end
         if stopWhen and stopWhen() then return true end
@@ -328,6 +355,30 @@ local function moveTo(targetPos, ignoreCancel, stopWhen, speed)
         local step = math.min(dist, spd * dt)
         root.CFrame = root.CFrame + delta.Unit * step
         root.AssemblyLinearVelocity = Vector3.zero
+
+        if autoTune then
+            commandedDistance += step
+            local sampleElapsed = tick() - sampleStarted
+            if sampleElapsed >= 0.8 then
+                local currentRoot = getRoot()
+                if not currentRoot then return false end
+                local actualProgress = (currentRoot.Position - sampleOrigin):Dot(sampleDirection)
+                local progressRatio = actualProgress / math.max(commandedDistance, 0.1)
+                if progressRatio < 0.65 then
+                    -- Server correction/overshoot: back off decisively.
+                    tuneRecord.speed = math.max(1, spd * 0.75)
+                elseif progressRatio > 0.9 then
+                    -- Stable movement: cautiously probe faster, never above the slider.
+                    tuneRecord.speed = math.min(requestedSpeed, spd * 1.05)
+                end
+                spd = math.clamp(tuneRecord.speed, 1, requestedSpeed)
+                sampleOrigin = currentRoot.Position
+                local nextDelta = targetPos - currentRoot.Position
+                sampleDirection = nextDelta.Magnitude > 0 and nextDelta.Unit or Vector3.zero
+                commandedDistance = 0
+                sampleStarted = tick()
+            end
+        end
     end
     return false
 end
@@ -6726,6 +6777,13 @@ SettingsTab:Slider({
     Value = { Min = 1, Max = 60, Default = math.clamp(Config.TweenSpeed, 1, 60) },
     Flag = "TweenSpeed",
     Callback = function(v) Config.TweenSpeed = math.clamp(v, 1, 60) end,
+})
+
+SettingsTab:Toggle({
+    Title = "Auto Tune Tween Speed",
+    Value = false,
+    Flag = "AutoTuneTweenSpeed",
+    Callback = function(v) Config.AutoTuneTweenSpeed = v end,
 })
 
 SettingsTab:Slider({
