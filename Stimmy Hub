@@ -2225,11 +2225,27 @@ task.spawn(function()
     end
 end)
 
+-- Cancel an in-progress refill if the animal changes on the same character.
+-- Flamingo's combined water/hunger behavior must never carry over to another species.
+local animalNameConn
+local function watchCurrentAnimal(character)
+    if animalNameConn then animalNameConn:Disconnect(); animalNameConn = nil end
+    if not character then return end
+    animalNameConn = character:GetAttributeChangedSignal("AnimalName"):Connect(function()
+        if not alive then return end
+        State.Cancel = true
+        stopHold()
+        setStatus("animal changed, restarting refill")
+    end)
+end
+watchCurrentAnimal(LocalPlayer.Character)
+
 -- Recover Auto Eat / Auto Drink after the game replaces the local character.
 -- The current refill cycle is cancelled, then the normal scheduler resumes once
 -- the replacement character has a usable root and the interrupted cycle exits.
 local autoFarmCharacterConn = LocalPlayer.CharacterAdded:Connect(function(character)
     if not alive then return end
+    watchCurrentAnimal(character)
     State.RespawnRecovering = true
     State.Cancel = true
     stopHold()
@@ -6951,6 +6967,7 @@ env.AnimalFarmStop = function()
     if weatherRenderConn then weatherRenderConn:Disconnect() end
     if keyConn then keyConn:Disconnect() end
     if autoFarmCharacterConn then autoFarmCharacterConn:Disconnect() end
+    if animalNameConn then animalNameConn:Disconnect(); animalNameConn = nil end
     if HitboxCleanup then pcall(HitboxCleanup) end
     if VisualsCleanup then pcall(VisualsCleanup) end
     stopHold()
