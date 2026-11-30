@@ -5610,7 +5610,7 @@ hook(MovementTab)
 -- ================= FLY CONTROLLER =================
 -- This is the only flight implementation. It has no legacy hover-force,
 -- attachment, or secondary flight loop to compete with the selected mode.
-local FlyController = { connection = nil, humanoid = nil, originalAutoRotate = nil }
+local FlyController = { connection = nil, bodyVelocity = nil, humanoid = nil, originalAutoRotate = nil }
 
 local function stopFly()
     Config.FlyEnabled = false
@@ -5618,12 +5618,18 @@ local function stopFly()
         FlyController.connection:Disconnect()
         FlyController.connection = nil
     end
+    if FlyController.bodyVelocity then
+        FlyController.bodyVelocity:Destroy()
+        FlyController.bodyVelocity = nil
+    end
     local humanoid = FlyController.humanoid
         or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChildWhichIsA("Humanoid"))
     if humanoid then
         pcall(function()
             humanoid.PlatformStand = false
-            humanoid.AutoRotate = FlyController.originalAutoRotate ~= nil and FlyController.originalAutoRotate or true
+            if FlyController.originalAutoRotate ~= nil then
+                humanoid.AutoRotate = FlyController.originalAutoRotate
+            end
             humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
         end)
     end
@@ -5643,42 +5649,27 @@ local function startFly()
 
         local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildWhichIsA("Humanoid")
         if humanoid and FlyController.humanoid ~= humanoid then
-            if FlyController.humanoid then
-                pcall(function()
-                    FlyController.humanoid.AutoRotate = FlyController.originalAutoRotate ~= nil and FlyController.originalAutoRotate or true
-                end)
-            end
             FlyController.humanoid = humanoid
             FlyController.originalAutoRotate = humanoid.AutoRotate
             pcall(function()
                 humanoid.PlatformStand = false
                 humanoid.AutoRotate = false
-                humanoid:ChangeState(Enum.HumanoidStateType.Freefall)
             end)
         end
 
-        local horizontal = Vector3.zero
-        local vertical = 0
-        if not UIS:GetFocusedTextBox() then
-            local forward = Vector3.new(camera.CFrame.LookVector.X, 0, camera.CFrame.LookVector.Z)
-            local right = Vector3.new(camera.CFrame.RightVector.X, 0, camera.CFrame.RightVector.Z)
-            if forward.Magnitude > 0 then forward = forward.Unit end
-            if right.Magnitude > 0 then right = right.Unit end
-            if UIS:IsKeyDown(Enum.KeyCode.W) then horizontal += forward end
-            if UIS:IsKeyDown(Enum.KeyCode.S) then horizontal -= forward end
-            if UIS:IsKeyDown(Enum.KeyCode.D) then horizontal += right end
-            if UIS:IsKeyDown(Enum.KeyCode.A) then horizontal -= right end
-            if UIS:IsKeyDown(Enum.KeyCode.Space) then vertical += 1 end
-            if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then vertical -= 1 end
+        local mover = FlyController.bodyVelocity
+        if not mover or mover.Parent ~= root then
+            if mover then mover:Destroy() end
+            mover = Instance.new("BodyVelocity")
+            mover.Name = "StimmyFlightVelocity"
+            mover.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+            mover.P = 1e5
+            mover.Parent = root
+            FlyController.bodyVelocity = mover
         end
 
         local speed = math.clamp(tonumber(Config.FlySpeed) or 10, 10, 200)
-        if horizontal.Magnitude > 1 then horizontal = horizontal.Unit end
-        root.AssemblyLinearVelocity = Vector3.new(
-            horizontal.X * speed,
-            vertical * speed,
-            horizontal.Z * speed
-        )
+        mover.Velocity = camera.CFrame.LookVector * speed
     end)
 end
 
@@ -5691,31 +5682,25 @@ local function setFlyEnabled(enabled)
     end
 end
 
-local WalkspeedModifier = { on = false, value = 2, humanoid = nil, original = nil, walkConn = nil, charConn = nil }
+local WalkspeedModifier = { on = false, value = 32, humanoid = nil, walkConn = nil, charConn = nil }
 
-local function disconnectWalkspeedHumanoid(restore)
+local function disconnectWalkspeedHumanoid()
     if WalkspeedModifier.walkConn then
         WalkspeedModifier.walkConn:Disconnect()
         WalkspeedModifier.walkConn = nil
     end
-    local humanoid = WalkspeedModifier.humanoid
-    if restore and humanoid and humanoid.Parent and WalkspeedModifier.original then
-        pcall(function() humanoid.WalkSpeed = WalkspeedModifier.original end)
-    end
-    WalkspeedModifier.humanoid, WalkspeedModifier.original = nil, nil
+    WalkspeedModifier.humanoid = nil
 end
 
 WalkspeedModifier.bindHumanoid = function(character)
     if not WalkspeedModifier.on then return end
-    disconnectWalkspeedHumanoid(false)
+    disconnectWalkspeedHumanoid()
     local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
     if not humanoid then return end
     WalkspeedModifier.humanoid = humanoid
-    WalkspeedModifier.original = humanoid.WalkSpeed
     local function apply()
         if WalkspeedModifier.on and humanoid.Parent then
-            local baseSpeed = WalkspeedModifier.original or 16
-            local targetSpeed = baseSpeed * WalkspeedModifier.value
+            local targetSpeed = math.clamp(tonumber(WalkspeedModifier.value) or 32, 1, 200)
             if math.abs(humanoid.WalkSpeed - targetSpeed) > 0.01 then
                 humanoid.WalkSpeed = targetSpeed
             end
@@ -5730,7 +5715,7 @@ WalkspeedModifier.setEnabled = function(enabled)
         WalkspeedModifier.charConn:Disconnect()
         WalkspeedModifier.charConn = nil
     end
-    disconnectWalkspeedHumanoid(true)
+    disconnectWalkspeedHumanoid()
     WalkspeedModifier.on = enabled == true
     if not WalkspeedModifier.on then return end
     WalkspeedModifier.charConn = LocalPlayer.CharacterAdded:Connect(function(character)
@@ -5747,21 +5732,21 @@ MovementTab:Toggle({
 })
 
 MovementTab:Slider({
-    Title = "Walkspeed Multiplier",
-    Step = 0.1,
-    Value = { Min = 1, Max = 5, Default = WalkspeedModifier.value },
+    Title = "Walkspeed",
+    Step = 1,
+    Value = { Min = 1, Max = 200, Default = WalkspeedModifier.value },
     Flag = "WalkspeedValue",
     Callback = function(value)
-        WalkspeedModifier.value = math.clamp(tonumber(value) or 1, 1, 5)
-        if WalkspeedModifier.on and WalkspeedModifier.humanoid and WalkspeedModifier.original then
+        WalkspeedModifier.value = math.clamp(tonumber(value) or 32, 1, 200)
+        if WalkspeedModifier.on and WalkspeedModifier.humanoid then
             pcall(function()
-                WalkspeedModifier.humanoid.WalkSpeed = WalkspeedModifier.original * WalkspeedModifier.value
+                WalkspeedModifier.humanoid.WalkSpeed = WalkspeedModifier.value
             end)
         end
     end,
 })
 
--- Single stable flight controller; Space rises and LeftControl descends.
+-- Flight follows the camera aim direction continuously; BodyVelocity cancels gravity.
 MovementTab:Toggle({
     Title = "Fly Enabled",
     Value = false,
