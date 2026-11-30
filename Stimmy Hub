@@ -3656,6 +3656,9 @@ do
 
     return {
         state = Aura,
+        setEnabled = function(value)
+            Aura.on = value == true
+        end,
         attackTarget = function(humanoid)
             local remote = getAttackRemote()
             if remote and humanoid and humanoid.Health > 0 then
@@ -3665,6 +3668,7 @@ do
         range = AURA_RANGE,
     }
     end)()
+    env.AutoTravelAuraFeature = AuraFeature
 
     -- Anti Grab runs in its own function scope so its locals never consume
     -- registers from the large Combat tab scope.
@@ -4285,6 +4289,7 @@ do
     HitboxCleanup = function()
         HitFeature.state.on = false
         AuraFeature.state.on = false
+        env.AutoTravelAuraFeature = nil
         HitFeature.autoSpecial.on = false
         if HitFeature.state.Latch then HitFeature.state.Latch.on = false end
         VitalsCleanup()
@@ -5121,7 +5126,7 @@ EatToggle = Tab:Toggle({
 
 -- Optional player targets are considered only by Auto Eat's carnivore carcass search.
 -- This intentionally has no background hunting loop: Auto Eat controls when hunger needs refilling.
-local AutoTravelAuraFeature = AuraFeature
+local AutoTravelAuraFeature = env.AutoTravelAuraFeature
 AutoTravelPlayers = (function()
     local feature = { on = false }
 
@@ -5153,10 +5158,18 @@ AutoTravelPlayers = (function()
         if not character or not animalName or getLocalDiet() ~= "Carnivore" then return false end
 
         setStatus("player is closer than carcasses, traveling to player")
+        local auraWasOn = AutoTravelAuraFeature and AutoTravelAuraFeature.state.on == true
+        local auraActivatedForHunt = false
+        local function restoreAutoTravelAura()
+            if auraActivatedForHunt and not auraWasOn and AutoTravelAuraFeature then
+                AutoTravelAuraFeature.setEnabled(false)
+            end
+        end
         while active() and feature.on and LocalPlayer.Character == character
             and character:GetAttribute("AnimalName") == animalName
             and getLocalDiet() == "Carnivore" do
             if target.player.Character ~= target.character then
+                restoreAutoTravelAura()
                 return true, target.root and target.root.Position
             end
             local targetCharacter = target.player.Character
@@ -5165,6 +5178,7 @@ AutoTravelPlayers = (function()
             if not targetHumanoid or targetHumanoid.Health <= 0 or not targetRoot then
                 local deathPosition = targetRoot and targetRoot.Position
                     or (target.root and target.root.Position)
+                restoreAutoTravelAura()
                 return true, deathPosition
             end
 
@@ -5195,11 +5209,20 @@ AutoTravelPlayers = (function()
                         or (currentRoot.Position - currentPlayerRoot.Position).Magnitude <= 24
                 end)
             else
+                if not AutoTravelAuraFeature then
+                    setStatus("Kill Aura feature reference unavailable")
+                    return false
+                end
+                if not auraWasOn then
+                    AutoTravelAuraFeature.setEnabled(true)
+                    auraActivatedForHunt = true
+                end
                 setStatus("attacking player for food")
                 AutoTravelAuraFeature.attackTarget(targetHumanoid)
                 task.wait(math.max(0.1, AutoTravelAuraFeature.state.delay or 0.5))
             end
         end
+        restoreAutoTravelAura()
         return false
     end
 
