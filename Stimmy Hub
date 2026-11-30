@@ -3653,7 +3653,7 @@ do
                 return tostring(value or ""):lower():gsub("[^%w]", "")
             end
 
-            local function editDistanceAtMostOne(a, b)
+            local function _editDistanceAtMostOne(a, b)
                 if math.abs(#a - #b) > 1 then return false end
                 local i, j, edits = 1, 1, 0
                 while i <= #a and j <= #b do
