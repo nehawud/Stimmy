@@ -5610,7 +5610,7 @@ hook(MovementTab)
 -- ================= FLY CONTROLLER =================
 -- This is the only flight implementation. It has no legacy hover-force,
 -- attachment, or secondary flight loop to compete with the selected mode.
-local FlyController = { connection = nil, bodyVelocity = nil, humanoid = nil, originalAutoRotate = nil }
+local FlyController = { connection = nil, bodyVelocity = nil, antiGravity = nil, humanoid = nil, originalAutoRotate = nil }
 
 local function stopFly()
     Config.FlyEnabled = false
@@ -5621,6 +5621,10 @@ local function stopFly()
     if FlyController.bodyVelocity then
         FlyController.bodyVelocity:Destroy()
         FlyController.bodyVelocity = nil
+    end
+    if FlyController.antiGravity then
+        FlyController.antiGravity:Destroy()
+        FlyController.antiGravity = nil
     end
     local humanoid = FlyController.humanoid
         or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChildWhichIsA("Humanoid"))
@@ -5664,12 +5668,35 @@ local function startFly()
             mover.Name = "StimmyFlightVelocity"
             mover.MaxForce = Vector3.new(1e9, 1e9, 1e9)
             mover.P = 1e5
+            mover.Velocity = Vector3.zero
             mover.Parent = root
             FlyController.bodyVelocity = mover
         end
 
+        local antiGravity = FlyController.antiGravity
+        if not antiGravity or antiGravity.Parent ~= root then
+            if antiGravity then antiGravity:Destroy() end
+            antiGravity = Instance.new("BodyForce")
+            antiGravity.Name = "StimmyFlightAntiGravity"
+            antiGravity.Parent = root
+            FlyController.antiGravity = antiGravity
+        end
+        antiGravity.Force = Vector3.new(0, root.AssemblyMass * workspace.Gravity, 0)
+
+        local direction = Vector3.zero
+        if not UIS:GetFocusedTextBox() then
+            local forward = camera.CFrame.LookVector
+            local right = camera.CFrame.RightVector
+            if UIS:IsKeyDown(Enum.KeyCode.W) then direction += forward end
+            if UIS:IsKeyDown(Enum.KeyCode.S) then direction -= forward end
+            if UIS:IsKeyDown(Enum.KeyCode.D) then direction += right end
+            if UIS:IsKeyDown(Enum.KeyCode.A) then direction -= right end
+        end
+
         local speed = math.clamp(tonumber(Config.FlySpeed) or 10, 10, 200)
-        mover.Velocity = camera.CFrame.LookVector * speed
+        if direction.Magnitude > 1 then direction = direction.Unit end
+        -- No input means hover; aiming up/down and pressing W/S moves vertically.
+        mover.Velocity = direction * speed
     end)
 end
 
