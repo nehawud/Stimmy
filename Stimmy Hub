@@ -5610,7 +5610,7 @@ hook(MovementTab)
 -- ================= FLY CONTROLLER =================
 -- This is the only flight implementation. It has no legacy hover-force,
 -- attachment, or secondary flight loop to compete with the selected mode.
-local FlyController = { connection = nil, humanoid = nil }
+local FlyController = { connection = nil, humanoid = nil, originalAutoRotate = nil }
 
 local function stopFly()
     Config.FlyEnabled = false
@@ -5618,15 +5618,23 @@ local function stopFly()
         FlyController.connection:Disconnect()
         FlyController.connection = nil
     end
-    local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildWhichIsA("Humanoid")
-    if humanoid then pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end) end
+    local humanoid = FlyController.humanoid
+        or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChildWhichIsA("Humanoid"))
+    if humanoid then
+        pcall(function()
+            humanoid.PlatformStand = false
+            humanoid.AutoRotate = FlyController.originalAutoRotate ~= nil and FlyController.originalAutoRotate or true
+            humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+        end)
+    end
     FlyController.humanoid = nil
+    FlyController.originalAutoRotate = nil
 end
 
 local function startFly()
     if FlyController.connection then return end
     Config.FlyEnabled = true
-    FlyController.connection = RunService.Heartbeat:Connect(function(dt)
+    FlyController.connection = RunService.Heartbeat:Connect(function()
         if not Config.FlyEnabled then return end
 
         local root = getRoot()
@@ -5635,8 +5643,18 @@ local function startFly()
 
         local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildWhichIsA("Humanoid")
         if humanoid and FlyController.humanoid ~= humanoid then
+            if FlyController.humanoid then
+                pcall(function()
+                    FlyController.humanoid.AutoRotate = FlyController.originalAutoRotate ~= nil and FlyController.originalAutoRotate or true
+                end)
+            end
             FlyController.humanoid = humanoid
-            pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Physics) end)
+            FlyController.originalAutoRotate = humanoid.AutoRotate
+            pcall(function()
+                humanoid.PlatformStand = false
+                humanoid.AutoRotate = false
+                humanoid:ChangeState(Enum.HumanoidStateType.Freefall)
+            end)
         end
 
         local horizontal = Vector3.zero
