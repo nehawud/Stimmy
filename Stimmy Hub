@@ -152,6 +152,33 @@ local Kinds = {
     Food  = { stat = "Food",  flag = "Eating",   fire = fireEat,   prompt = "eat" },
 }
 
+local function isFlamingo()
+    local character = LocalPlayer.Character
+    local animalName = character and character:GetAttribute("AnimalName")
+    return type(animalName) == "string" and animalName:lower() == "flamingo"
+end
+
+-- Flamingo drinking raises both bars; use the lower bar as progress and
+-- require both bars to reach the configured target before ending the cycle.
+local function waterRefillComplete()
+    local water = readStat("Water")
+    if not water or water < Config.RefillTarget then return false end
+    if isFlamingo() then
+        local food = readStat("Food")
+        return food ~= nil and food >= Config.RefillTarget
+    end
+    return true
+end
+
+local function waterRefillProgress()
+    local water = readStat("Water") or 0
+    if isFlamingo() then
+        local food = readStat("Food") or 0
+        return math.min(water, food)
+    end
+    return water
+end
+
 local function fireSafe(fn)
     if firing and tick() - firedAt < 3 then return end
     if fn == fireEat then foodRemoteActive = true end
@@ -165,6 +192,7 @@ end
 -- when both Auto Eat and Auto Drink are on: if the OTHER stat is urgent (low) while
 -- this one is fine, stop this cycle so the scheduler can run the other one
 local function shouldYield(kind)
+    if kind == "Water" and isFlamingo() then return false end
     local other = kind == "Water" and "Food" or "Water"
     if not State[Kinds[other].flag] then return false end
     if tick() < Cooldown[other] then return false end
@@ -1505,7 +1533,7 @@ local function waterShoreLoop(force, info)
     while active() do
         local v = readStat("Water")
         if not v then stopHold(); return "can't read water stat" end
-        if v >= Config.RefillTarget then stopHold(); return "water full" end
+        if waterRefillComplete() then stopHold(); return "water and hunger full" end
         if not force and shouldYield("Water") then stopHold(); return "paused water, food is low" end
 
         if atSpot then
@@ -1572,10 +1600,10 @@ local function waterShoreLoop(force, info)
                     )
                 end
                 startHold(currentTarget, backupFace)
-                best = readStat("Water") or best
+                best = waterRefillProgress()
                 task.wait(1)
-            elseif v > best + 0.1 then
-                best = v
+            elseif waterRefillProgress() > best + 0.1 then
+                best = waterRefillProgress()
             end
             if atSpot then
                 if canFire("Water") then fireSafe(info.fire) end
@@ -1627,18 +1655,18 @@ local function waterShoreLoop(force, info)
                 currentTarget, currentCell = target, cell
                 LastWaterPos = target
                 -- the prompt text can linger, so the real check is: does the water bar rise here?
-                local base = readStat("Water") or v
+                local base = waterRefillProgress()
                 local t0, rose = tick(), false
                 while active() and tick() - t0 < math.max(Config.PromptWait, 2.5) do
                     if canFire("Water") then fireSafe(info.fire) end
                     task.wait(Config.FireInterval)
-                    local nv = readStat("Water")
+                    local nv = waterRefillProgress()
                     if nv and nv > base + 0.1 then rose = true; break end
                 end
                 if rose then
                     atSpot = true
-                    best = readStat("Water") or v
-                        setStatus("drinking at the shore")
+                    best = waterRefillProgress()
+                    setStatus("drinking at the shore")
                 else
                     stopHold()
                     currentTarget, currentCell = nil, nil
@@ -1900,8 +1928,8 @@ local function foodCarcassLoop(force, info)
 end
 
 local function runCycle(kind, force)
-    -- Food and water are separate stats for scheduling; Flamingos can need
-    -- either one refilled, so allow both cycle types to reach the target.
+    -- Flamingos only use drinking; their drink action fills both bars.
+    if kind == "Food" and isFlamingo() then return end
     -- Never consume a refill cycle while the player is between characters or
     -- before the new animal has finished loading. The scheduler will retry.
     if State.Busy or State.GoingHome or State.RespawnRecovering or not getRoot() then return end
@@ -1984,9 +2012,10 @@ local function runCycle(kind, force)
                 finalMsg = "can't read " .. kind:lower() .. " stat"
                 break
             end
-            if v >= Config.RefillTarget then
+            if (kind == "Water" and waterRefillComplete())
+                or (kind ~= "Water" and v >= Config.RefillTarget) then
                 if kind == "Food" then stopFoodAction() end
-                finalMsg = kind:lower() .. " full"
+                finalMsg = kind == "Water" and "water and hunger full" or kind:lower() .. " full"
                 break
             end
             if not force and shouldYield(kind) then
@@ -2052,12 +2081,13 @@ local function runCycle(kind, force)
                     end
                 end
 
-                best = readStat(info.stat) or v
+                best = kind == "Water" and waterRefillProgress() or v
                 lastProgress = tick()
                 setStatus("refilling " .. kind:lower() .. " at " .. cur.name)
             else
-                if v > best + 0.1 then
-                    best = v
+                local progress = kind == "Water" and waterRefillProgress() or v
+                if progress > best + 0.1 then
+                    best = progress
                     lastProgress = tick()
                     if cur.inst and not cur.gotProgress then
                         cur.gotProgress = true
@@ -2084,7 +2114,7 @@ local function runCycle(kind, force)
         stopHold()
         local r = getRoot()
         -- Do not start a return trip after the user manually cancels a refill.
-        if not State.Cancel and kind == "Water" and (readStat("Water") or 0) >= Config.RefillTarget and r then
+        if not State.Cancel and kind == "Water" and waterRefillComplete() and r then
             local grassTarget = nearestGrassVector(r.Position)
             if grassTarget then
                 setStatus("returning to nearest grass")
@@ -2166,10 +2196,12 @@ task.spawn(function()
             and (State.Eating or State.Drinking) and isAutoFarmReady() then
             local w, f = readStat("Water"), readStat("Food")
             local queue = {}
-            if State.Drinking and w and w < Config.RefillStart and tick() > Cooldown.Water then
-                table.insert(queue, { "Water", w })
+            if State.Drinking and w and tick() > Cooldown.Water
+                and (w < Config.RefillStart or (isFlamingo() and f and f < Config.RefillStart)) then
+                table.insert(queue, { "Water", math.min(w, isFlamingo() and f or w) })
             end
-            if State.Eating and f and f < Config.RefillStart and tick() > Cooldown.Food then
+            if State.Eating and not isFlamingo() and f and f < Config.RefillStart
+                and tick() > Cooldown.Food then
                 table.insert(queue, { "Food", f })
             end
             table.sort(queue, function(a, b) return a[2] < b[2] end)
