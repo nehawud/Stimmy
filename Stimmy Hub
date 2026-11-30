@@ -1842,7 +1842,9 @@ local function foodCarcassLoop(force, info)
 end
 
 local function runCycle(kind, force)
-    if State.Busy or State.GoingHome then return end
+    -- Never consume a refill cycle while the player is between characters or
+    -- before the new animal has finished loading. The scheduler will retry.
+    if State.Busy or State.GoingHome or State.RespawnRecovering or not getRoot() then return end
     local info = Kinds[kind]
     State.Busy, State.Cancel, State.InCycle = true, false, true
     State.CurrentKind = kind
@@ -2079,10 +2081,29 @@ local function releaseWater()
     setStatus("idle")
 end
 
--- scheduler
+-- A refill can only start once the new animal AND its stat UI are ready.
+-- This is important on fresh joins and Auto Spawn: config toggles may load first.
+local function isAutoFarmReady()
+    if State.RespawnRecovering then return false end
+    local character = LocalPlayer.Character
+    if not character or not character.Parent then return false end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local root = character:FindFirstChild("HumanoidRootPart")
+    local animalName = character:GetAttribute("AnimalName")
+    if not humanoid or humanoid.Health <= 0 or not root
+        or type(animalName) ~= "string" or animalName == "" then
+        return false
+    end
+    return readStat("Water") ~= nil and readStat("Food") ~= nil
+end
+
+-- The scheduler is the single source of truth for starting refill cycles.
+-- It keeps retrying after config autoload or character replacement without
+-- relying on a one-time toggle callback to launch the first cycle.
 task.spawn(function()
-    while alive and task.wait(1) do
-        if not State.RespawnRecovering and not State.Busy and not State.GoingHome then
+    while alive and task.wait(0.5) do
+        if not State.RespawnRecovering and not State.Busy and not State.GoingHome
+            and (State.Eating or State.Drinking) and isAutoFarmReady() then
             local w, f = readStat("Water"), readStat("Food")
             local queue = {}
             if State.Drinking and w and w < Config.RefillStart and tick() > Cooldown.Water then
@@ -2100,7 +2121,7 @@ task.spawn(function()
                     stopHold()
                     refreshNoclip()
                 end
-            elseif (State.Eating or State.Drinking) and (Status == "idle" or Status:find("full$") or Status:find("^paused")) then
+            elseif Status == "idle" or Status:find("full$") or Status:find("^paused") then
                 setStatus(string.format("waiting, refills below %d%%", Config.RefillStart))
             end
         end
@@ -4902,8 +4923,7 @@ DrinkToggle = Tab:Toggle({
             if promptStop("Water") then task.spawn(function() pcall(Kinds.Water.fire) end) end
         end
         if not v then task.spawn(releaseWater) end
-        -- start right away; threshold only applies to later cycles
-        if v and not State.Busy then task.spawn(runCycle, "Water", false) end
+        -- The scheduler starts this once the animal and stat UI are ready.
     end,
 })
 
@@ -4918,7 +4938,7 @@ EatToggle = Tab:Toggle({
             stopHold()
             task.spawn(stopFoodAction)
         end
-        if v and not State.Busy then task.spawn(runCycle, "Food", false) end
+        -- The scheduler starts this once the animal and stat UI are ready.
     end,
 })
 
