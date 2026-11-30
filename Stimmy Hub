@@ -5608,7 +5608,7 @@ end)
 
 -- ================= TAB: MISC =================
 do -- Keep Misc controls scoped to avoid Luau's 200-local register limit.
-;(function() -- Compile the entire Movement tab in its own function/register frame.
+(function() -- Compile the entire Movement tab in its own function/register frame.
 local MovementTab = Window:Tab({ Title = "Movement", Icon = "move" })
 hook(MovementTab)
 
