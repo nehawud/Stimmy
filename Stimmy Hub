@@ -5584,6 +5584,238 @@ end)
 
 -- ================= TAB: MISC =================
 do -- Keep Misc controls scoped to avoid Luau's 200-local register limit.
+;(function() -- Compile the entire Movement tab in its own function/register frame.
+local MovementTab = Window:Tab({ Title = "Movement", Icon = "move" })
+hook(MovementTab)
+
+-- ================= FLY CONTROLLER =================
+-- This is the only flight implementation. It has no legacy hover-force,
+-- attachment, or secondary flight loop to compete with the selected mode.
+local FlyController = { connection = nil }
+
+local function stopFly()
+    Config.FlyEnabled = false
+    if FlyController.connection then
+        FlyController.connection:Disconnect()
+        FlyController.connection = nil
+    end
+end
+
+local function startFly()
+    if FlyController.connection then return end
+    Config.FlyEnabled = true
+    FlyController.connection = RunService.Heartbeat:Connect(function(dt)
+        if not Config.FlyEnabled then return end
+
+        local root = getRoot()
+        local camera = workspace.CurrentCamera
+        if not root or not camera then return end
+
+        local direction = Vector3.zero
+        if not UIS:GetFocusedTextBox() then
+            if UIS:IsKeyDown(Enum.KeyCode.W) then direction += camera.CFrame.LookVector end
+            if UIS:IsKeyDown(Enum.KeyCode.S) then direction -= camera.CFrame.LookVector end
+            if UIS:IsKeyDown(Enum.KeyCode.D) then direction += camera.CFrame.RightVector end
+            if UIS:IsKeyDown(Enum.KeyCode.A) then direction -= camera.CFrame.RightVector end
+            if UIS:IsKeyDown(Enum.KeyCode.Space) then direction += Vector3.yAxis end
+            if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then direction -= Vector3.yAxis end
+        end
+
+        local speed = math.clamp(tonumber(Config.FlySpeed) or 10, 10, 200)
+        if Config.FlyMode == "Velocity" then
+            -- Physics-based movement. Zero velocity while idle keeps the character airborne.
+            root.AssemblyLinearVelocity = direction.Magnitude > 0
+                and direction.Unit * speed or Vector3.zero
+        else
+            -- Direct CFrame movement; does not use the Velocity mode's movement path.
+            if direction.Magnitude > 0 then
+                root.CFrame = root.CFrame + direction.Unit * speed * math.min(dt, 0.1)
+            end
+            root.AssemblyLinearVelocity = Vector3.zero
+        end
+    end)
+end
+
+local function setFlyEnabled(enabled)
+    Config.FlyEnabled = enabled == true
+    if Config.FlyEnabled then
+        startFly()
+    else
+        stopFly()
+    end
+end
+
+local WalkspeedModifier = { on = false, value = 16, mode = "Walkspeed", humanoid = nil, original = nil, walkConn = nil, charConn = nil, velocityConn = nil }
+
+local function disconnectWalkspeedHumanoid(restore)
+    if WalkspeedModifier.walkConn then WalkspeedModifier.walkConn:Disconnect(); WalkspeedModifier.walkConn = nil end
+    local humanoid = WalkspeedModifier.humanoid
+    if restore and humanoid and humanoid.Parent and WalkspeedModifier.original then
+        pcall(function() humanoid.WalkSpeed = WalkspeedModifier.original end)
+    end
+    WalkspeedModifier.humanoid, WalkspeedModifier.original = nil, nil
+end
+
+WalkspeedModifier.bindHumanoid = function(character)
+    if not WalkspeedModifier.on then return end
+    disconnectWalkspeedHumanoid(false)
+    local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+    if not humanoid then return end
+    WalkspeedModifier.humanoid = humanoid
+    WalkspeedModifier.original = humanoid.WalkSpeed
+    local function apply()
+        if WalkspeedModifier.on and humanoid.Parent and humanoid.WalkSpeed ~= WalkspeedModifier.value then
+            humanoid.WalkSpeed = WalkspeedModifier.value
+        end
+    end
+    apply()
+    WalkspeedModifier.walkConn = humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(apply)
+end
+
+WalkspeedModifier.setEnabled = function(enabled)
+    if WalkspeedModifier.velocityConn then
+        WalkspeedModifier.velocityConn:Disconnect()
+        WalkspeedModifier.velocityConn = nil
+    end
+    if WalkspeedModifier.charConn then
+        WalkspeedModifier.charConn:Disconnect()
+        WalkspeedModifier.charConn = nil
+    end
+    disconnectWalkspeedHumanoid(true)
+    WalkspeedModifier.on = enabled
+    if not enabled then return end
+
+    if WalkspeedModifier.mode == "Velocity" then
+        WalkspeedModifier.velocityConn = RunService.Heartbeat:Connect(function()
+            if not WalkspeedModifier.on or WalkspeedModifier.mode ~= "Velocity" then return end
+            local character = LocalPlayer.Character
+            local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
+            local root = getRoot()
+            if not (humanoid and root) then return end
+            local direction = humanoid.MoveDirection
+            local current = root.AssemblyLinearVelocity
+            if direction.Magnitude > 0 then
+                local horizontal = direction.Unit * WalkspeedModifier.value
+                root.AssemblyLinearVelocity = Vector3.new(horizontal.X, current.Y, horizontal.Z)
+            else
+                root.AssemblyLinearVelocity = Vector3.new(0, current.Y, 0)
+            end
+        end)
+    else
+        WalkspeedModifier.charConn = LocalPlayer.CharacterAdded:Connect(function(character)
+            task.defer(WalkspeedModifier.bindHumanoid, character)
+        end)
+        WalkspeedModifier.bindHumanoid(LocalPlayer.Character)
+    end
+end
+
+MovementTab:Toggle({
+    Title = "Walkspeed Enabled",
+    Value = false,
+    Flag = "WalkspeedOn",
+    Callback = function(value) WalkspeedModifier.setEnabled(value) end,
+})
+
+MovementTab:Dropdown({
+    Title = "Walkspeed Mode",
+    Values = { "Walkspeed", "Velocity" },
+    Value = WalkspeedModifier.mode,
+    Flag = "WalkspeedMode",
+    Callback = function(value)
+        local selected = type(value) == "table" and (value.Title or value.Name or value[1]) or value
+        if selected == "Walkspeed" or selected == "Velocity" then
+            WalkspeedModifier.mode = selected
+            if WalkspeedModifier.on then WalkspeedModifier.setEnabled(true) end
+        end
+    end,
+})
+
+MovementTab:Slider({
+    Title = "Walkspeed",
+    Step = 1,
+    Value = { Min = 1, Max = 60, Default = WalkspeedModifier.value },
+    Flag = "WalkspeedValue",
+    Callback = function(value)
+        WalkspeedModifier.value = math.clamp(value, 1, 60)
+        if WalkspeedModifier.on and WalkspeedModifier.humanoid then
+            pcall(function() WalkspeedModifier.humanoid.WalkSpeed = WalkspeedModifier.value end)
+        end
+    end,
+})
+
+-- Fly controls: Velocity and CFrame remain separate movement implementations.
+MovementTab:Toggle({
+    Title = "Fly Enabled",
+    Value = false,
+    Flag = "FlyOn",
+    Callback = function(v) setFlyEnabled(v) end,
+})
+
+MovementTab:Dropdown({
+    Title = "Fly Mode",
+    Values = { "Velocity", "CFrame" },
+    Value = Config.FlyMode,
+    Flag = "FlyMode",
+    Callback = function(value)
+        local selected = type(value) == "table" and (value.Title or value.Name or value[1]) or value
+        if selected == "Velocity" or selected == "CFrame" then
+            Config.FlyMode = selected
+        end
+    end,
+})
+
+MovementTab:Slider({
+    Title = "Fly Speed",
+    Step = 1,
+    Value = { Min = 10, Max = 200, Default = Config.FlySpeed },
+    Flag = "FlySpeed",
+    Callback = function(v)
+        Config.FlySpeed = math.clamp(tonumber(v) or 10, 10, 200)
+    end,
+})
+
+MovementTab:Toggle({
+    Title = "Noclip",
+    Value = false,
+    Flag = "MovementNoclip",
+    Callback = function(v) State.MovementNoclip = v refreshNoclip() end,
+})
+
+MovementTab:Toggle({
+    Title = "Waterwalk",
+    Value = Config.WaterWalkEnabled,
+    Flag = "WaterWalkEnabled",
+    Callback = function(v) Config.WaterWalkEnabled = v == true end,
+})
+
+-- Expose one cleanup entry point so shutdown does not need movement locals.
+env.MovementCleanup = function()
+    stopFly()
+    WalkspeedModifier.setEnabled(false)
+end
+end)() -- End isolated Movement tab function
+
+;(function()
+    local waterWalkActive = false
+    RunService.Stepped:Connect(function()
+        if Config.WaterWalkEnabled then
+            if not waterWalkActive then
+                local waterPart = workspace:FindFirstChild("MainWaterPart")
+                if waterPart then
+                    waterPart.CanCollide = true
+                    waterWalkActive = true
+                end
+            end
+        elseif waterWalkActive then
+            local waterPart = workspace:FindFirstChild("MainWaterPart")
+            if waterPart then waterPart.CanCollide = false end
+            waterWalkActive = false
+        end
+    end)
+end)()
+
+
+
 local MiscTab = Window:Tab({ Title = "Misc", Icon = "package" })
 hook(MiscTab)
 
@@ -6176,236 +6408,6 @@ SettingsTab:Button({
         notify("Main water set", best.Name)
     end,
 })
-
-;(function() -- Compile the entire Movement tab in its own function/register frame.
-local MovementTab = Window:Tab({ Title = "Movement", Icon = "move" })
-hook(MovementTab)
-
--- ================= FLY CONTROLLER =================
--- This is the only flight implementation. It has no legacy hover-force,
--- attachment, or secondary flight loop to compete with the selected mode.
-local FlyController = { connection = nil }
-
-local function stopFly()
-    Config.FlyEnabled = false
-    if FlyController.connection then
-        FlyController.connection:Disconnect()
-        FlyController.connection = nil
-    end
-end
-
-local function startFly()
-    if FlyController.connection then return end
-    Config.FlyEnabled = true
-    FlyController.connection = RunService.Heartbeat:Connect(function(dt)
-        if not Config.FlyEnabled then return end
-
-        local root = getRoot()
-        local camera = workspace.CurrentCamera
-        if not root or not camera then return end
-
-        local direction = Vector3.zero
-        if not UIS:GetFocusedTextBox() then
-            if UIS:IsKeyDown(Enum.KeyCode.W) then direction += camera.CFrame.LookVector end
-            if UIS:IsKeyDown(Enum.KeyCode.S) then direction -= camera.CFrame.LookVector end
-            if UIS:IsKeyDown(Enum.KeyCode.D) then direction += camera.CFrame.RightVector end
-            if UIS:IsKeyDown(Enum.KeyCode.A) then direction -= camera.CFrame.RightVector end
-            if UIS:IsKeyDown(Enum.KeyCode.Space) then direction += Vector3.yAxis end
-            if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then direction -= Vector3.yAxis end
-        end
-
-        local speed = math.clamp(tonumber(Config.FlySpeed) or 10, 10, 200)
-        if Config.FlyMode == "Velocity" then
-            -- Physics-based movement. Zero velocity while idle keeps the character airborne.
-            root.AssemblyLinearVelocity = direction.Magnitude > 0
-                and direction.Unit * speed or Vector3.zero
-        else
-            -- Direct CFrame movement; does not use the Velocity mode's movement path.
-            if direction.Magnitude > 0 then
-                root.CFrame = root.CFrame + direction.Unit * speed * math.min(dt, 0.1)
-            end
-            root.AssemblyLinearVelocity = Vector3.zero
-        end
-    end)
-end
-
-local function setFlyEnabled(enabled)
-    Config.FlyEnabled = enabled == true
-    if Config.FlyEnabled then
-        startFly()
-    else
-        stopFly()
-    end
-end
-
-local WalkspeedModifier = { on = false, value = 16, mode = "Walkspeed", humanoid = nil, original = nil, walkConn = nil, charConn = nil, velocityConn = nil }
-
-local function disconnectWalkspeedHumanoid(restore)
-    if WalkspeedModifier.walkConn then WalkspeedModifier.walkConn:Disconnect(); WalkspeedModifier.walkConn = nil end
-    local humanoid = WalkspeedModifier.humanoid
-    if restore and humanoid and humanoid.Parent and WalkspeedModifier.original then
-        pcall(function() humanoid.WalkSpeed = WalkspeedModifier.original end)
-    end
-    WalkspeedModifier.humanoid, WalkspeedModifier.original = nil, nil
-end
-
-WalkspeedModifier.bindHumanoid = function(character)
-    if not WalkspeedModifier.on then return end
-    disconnectWalkspeedHumanoid(false)
-    local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
-    if not humanoid then return end
-    WalkspeedModifier.humanoid = humanoid
-    WalkspeedModifier.original = humanoid.WalkSpeed
-    local function apply()
-        if WalkspeedModifier.on and humanoid.Parent and humanoid.WalkSpeed ~= WalkspeedModifier.value then
-            humanoid.WalkSpeed = WalkspeedModifier.value
-        end
-    end
-    apply()
-    WalkspeedModifier.walkConn = humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(apply)
-end
-
-WalkspeedModifier.setEnabled = function(enabled)
-    if WalkspeedModifier.velocityConn then
-        WalkspeedModifier.velocityConn:Disconnect()
-        WalkspeedModifier.velocityConn = nil
-    end
-    if WalkspeedModifier.charConn then
-        WalkspeedModifier.charConn:Disconnect()
-        WalkspeedModifier.charConn = nil
-    end
-    disconnectWalkspeedHumanoid(true)
-    WalkspeedModifier.on = enabled
-    if not enabled then return end
-
-    if WalkspeedModifier.mode == "Velocity" then
-        WalkspeedModifier.velocityConn = RunService.Heartbeat:Connect(function()
-            if not WalkspeedModifier.on or WalkspeedModifier.mode ~= "Velocity" then return end
-            local character = LocalPlayer.Character
-            local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
-            local root = getRoot()
-            if not (humanoid and root) then return end
-            local direction = humanoid.MoveDirection
-            local current = root.AssemblyLinearVelocity
-            if direction.Magnitude > 0 then
-                local horizontal = direction.Unit * WalkspeedModifier.value
-                root.AssemblyLinearVelocity = Vector3.new(horizontal.X, current.Y, horizontal.Z)
-            else
-                root.AssemblyLinearVelocity = Vector3.new(0, current.Y, 0)
-            end
-        end)
-    else
-        WalkspeedModifier.charConn = LocalPlayer.CharacterAdded:Connect(function(character)
-            task.defer(WalkspeedModifier.bindHumanoid, character)
-        end)
-        WalkspeedModifier.bindHumanoid(LocalPlayer.Character)
-    end
-end
-
-MovementTab:Toggle({
-    Title = "Walkspeed Enabled",
-    Value = false,
-    Flag = "WalkspeedOn",
-    Callback = function(value) WalkspeedModifier.setEnabled(value) end,
-})
-
-MovementTab:Dropdown({
-    Title = "Walkspeed Mode",
-    Values = { "Walkspeed", "Velocity" },
-    Value = WalkspeedModifier.mode,
-    Flag = "WalkspeedMode",
-    Callback = function(value)
-        local selected = type(value) == "table" and (value.Title or value.Name or value[1]) or value
-        if selected == "Walkspeed" or selected == "Velocity" then
-            WalkspeedModifier.mode = selected
-            if WalkspeedModifier.on then WalkspeedModifier.setEnabled(true) end
-        end
-    end,
-})
-
-MovementTab:Slider({
-    Title = "Walkspeed",
-    Step = 1,
-    Value = { Min = 1, Max = 60, Default = WalkspeedModifier.value },
-    Flag = "WalkspeedValue",
-    Callback = function(value)
-        WalkspeedModifier.value = math.clamp(value, 1, 60)
-        if WalkspeedModifier.on and WalkspeedModifier.humanoid then
-            pcall(function() WalkspeedModifier.humanoid.WalkSpeed = WalkspeedModifier.value end)
-        end
-    end,
-})
-
--- Fly controls: Velocity and CFrame remain separate movement implementations.
-MovementTab:Toggle({
-    Title = "Fly Enabled",
-    Value = false,
-    Flag = "FlyOn",
-    Callback = function(v) setFlyEnabled(v) end,
-})
-
-MovementTab:Dropdown({
-    Title = "Fly Mode",
-    Values = { "Velocity", "CFrame" },
-    Value = Config.FlyMode,
-    Flag = "FlyMode",
-    Callback = function(value)
-        local selected = type(value) == "table" and (value.Title or value.Name or value[1]) or value
-        if selected == "Velocity" or selected == "CFrame" then
-            Config.FlyMode = selected
-        end
-    end,
-})
-
-MovementTab:Slider({
-    Title = "Fly Speed",
-    Step = 1,
-    Value = { Min = 10, Max = 200, Default = Config.FlySpeed },
-    Flag = "FlySpeed",
-    Callback = function(v)
-        Config.FlySpeed = math.clamp(tonumber(v) or 10, 10, 200)
-    end,
-})
-
-MovementTab:Toggle({
-    Title = "Noclip",
-    Value = false,
-    Flag = "MovementNoclip",
-    Callback = function(v) State.MovementNoclip = v refreshNoclip() end,
-})
-
-MovementTab:Toggle({
-    Title = "Waterwalk",
-    Value = Config.WaterWalkEnabled,
-    Flag = "WaterWalkEnabled",
-    Callback = function(v) Config.WaterWalkEnabled = v == true end,
-})
-
--- Expose one cleanup entry point so shutdown does not need movement locals.
-env.MovementCleanup = function()
-    stopFly()
-    WalkspeedModifier.setEnabled(false)
-end
-end)() -- End isolated Movement tab function
-
-;(function()
-    local waterWalkActive = false
-    RunService.Stepped:Connect(function()
-        if Config.WaterWalkEnabled then
-            if not waterWalkActive then
-                local waterPart = workspace:FindFirstChild("MainWaterPart")
-                if waterPart then
-                    waterPart.CanCollide = true
-                    waterWalkActive = true
-                end
-            end
-        elseif waterWalkActive then
-            local waterPart = workspace:FindFirstChild("MainWaterPart")
-            if waterPart then waterPart.CanCollide = false end
-            waterWalkActive = false
-        end
-    end)
-end)()
 
 -- Separate quick-bind overlay. It follows the main window's visibility.
 ;(function()
