@@ -3538,7 +3538,7 @@ do
     local function auraStep()
         local remote = getAttackRemote()
         if not remote then return end
-        local forced = Aura.forcedTarget
+        local forced = AuraforcedTarget
         local hum = forced and forced.Parent and forced.Health > 0 and forced or pickAuraTarget()
         if hum then
             remote:FireServer(hum)
