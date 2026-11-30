@@ -69,7 +69,6 @@ local Config = {
     AntiRainEnabled = false,
     WaterWalkEnabled = false,
     FlyEnabled = false,
-    FlyMode = "CFrame",
     FlySpeed = 10,
     WaterName = "",      -- blank = auto-pick the biggest water part; or type its name
     WaterMode = "Shoreline", -- "Shoreline" (terrain water, never underground) or "Parts" (old method)
@@ -4672,7 +4671,7 @@ do
             renderConn:Disconnect()
             renderConn = nil
         end
-        for _, o in pairs(Objects) do hideAll(o) end
+        for _, o in pairs(Objects) do hideGlow(o); hideAll(o) end
         for _, highlight in pairs(ObjectESP.highlights) do highlight.Enabled = false end
     end
 
