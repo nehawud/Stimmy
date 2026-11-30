@@ -6248,7 +6248,7 @@ local function disconnectWalkspeedHumanoid(restore)
     WalkspeedModifier.humanoid, WalkspeedModifier.original = nil, nil
 end
 
-local function bindWalkspeedHumanoid(character)
+WalkspeedModifier.bindHumanoid = function(character)
     if not WalkspeedModifier.on then return end
     disconnectWalkspeedHumanoid(false)
     local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
@@ -6264,7 +6264,7 @@ local function bindWalkspeedHumanoid(character)
     WalkspeedModifier.walkConn = humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(apply)
 end
 
-local function setWalkspeedModifier(enabled)
+WalkspeedModifier.setEnabled = function(enabled)
     if WalkspeedModifier.velocityConn then
         WalkspeedModifier.velocityConn:Disconnect()
         WalkspeedModifier.velocityConn = nil
@@ -6295,9 +6295,9 @@ local function setWalkspeedModifier(enabled)
         end)
     else
         WalkspeedModifier.charConn = LocalPlayer.CharacterAdded:Connect(function(character)
-            task.defer(bindWalkspeedHumanoid, character)
+            task.defer(WalkspeedModifier.bindHumanoid, character)
         end)
-        bindWalkspeedHumanoid(LocalPlayer.Character)
+        WalkspeedModifier.bindHumanoid(LocalPlayer.Character)
     end
 end
 
@@ -6305,7 +6305,7 @@ MovementTab:Toggle({
     Title = "Walkspeed Enabled",
     Value = false,
     Flag = "WalkspeedOn",
-    Callback = function(value) setWalkspeedModifier(value) end,
+    Callback = function(value) WalkspeedModifier.setEnabled(value) end,
 })
 
 MovementTab:Dropdown({
@@ -6317,7 +6317,7 @@ MovementTab:Dropdown({
         local selected = type(value) == "table" and (value.Title or value.Name or value[1]) or value
         if selected == "Walkspeed" or selected == "Velocity" then
             WalkspeedModifier.mode = selected
-            if WalkspeedModifier.on then setWalkspeedModifier(true) end
+            if WalkspeedModifier.on then WalkspeedModifier.setEnabled(true) end
         end
     end,
 })
@@ -6795,7 +6795,7 @@ env.AnimalFarmStop = function()
     stopHold()
     setNoclip(false)
     stopFly()
-    setWalkspeedModifier(false)
+    WalkspeedModifier.setEnabled(false)
     Config.WaterWalkEnabled = false
     if waterWalkConn then waterWalkConn:Disconnect() waterWalkConn = nil end
     if _waterWalkActive then
