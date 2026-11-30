@@ -4404,7 +4404,13 @@ do
         local function clean(value)
             if type(value) ~= "string" then return nil end
             value = value:gsub("^%s*(.-)%s*$", "%1")
-            if value == "" or #value > 48 then return nil end
+            if value == "" then return nil end
+
+            -- Count Unicode codepoints rather than bytes. Emojis and
+            -- decorative Unicode alphabets use multiple UTF-8 bytes each.
+            local okLength, characterCount = pcall(utf8.len, value)
+            if not okLength or not characterCount or characterCount > 64 then return nil end
+
             -- Some distant nameplates briefly replicate a question-mark
             -- placeholder instead of the actual custom name. Never display
             -- that placeholder in ESP; keep looking for a real label/attribute.
@@ -4416,6 +4422,8 @@ do
             if lower:find("gallimimus", 1, true) or lower:find("juvenile", 1, true)
                 or lower:find("adult", 1, true) or lower:find("female", 1, true)
                 or lower:find("male", 1, true) then return nil end
+            -- Return the original UTF-8 string unchanged so supported
+            -- symbols, emoji, and decorative letters reach the ESP renderer.
             return value
         end
 
