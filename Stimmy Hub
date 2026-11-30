@@ -3483,7 +3483,7 @@ do
     end)()
 
     -- Kill Aura is an independent feature scope.
-    local AuraFeature = (function()
+    local KillAuraFeature = (function()
     local AURA_RANGE = 30 -- fixed, not adjustable
     local Aura = { on = false, delay = 0.5 }
     -- Aura safe list is created below Kill Aura Priority.
@@ -4281,10 +4281,11 @@ do
     end)
 
     end)()
+    env.AutoTravelAuraFeature = KillAuraFeature
 
     HitboxCleanup = function()
         HitFeature.state.on = false
-        AuraFeature.state.on = false
+        KillAuraFeature.state.on = false
         HitFeature.autoSpecial.on = false
         if HitFeature.state.Latch then HitFeature.state.Latch.on = false end
         VitalsCleanup()
@@ -5121,7 +5122,7 @@ EatToggle = Tab:Toggle({
 
 -- Optional player targets are considered only by Auto Eat's carnivore carcass search.
 -- This intentionally has no background hunting loop: Auto Eat controls when hunger needs refilling.
-local AutoTravelAuraFeature = AuraFeature
+local AutoTravelAuraFeature = env.AutoTravelAuraFeature
 AutoTravelPlayers = (function()
     local feature = { on = false }
 
