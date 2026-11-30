@@ -1542,7 +1542,7 @@ local function waterShoreLoop(force, info)
                 lastProgress = tick()
                 task.wait(1)
             elseif v > best + 0.1 then
-                best, lastProgress = v, tick()
+                best = v
             end
             if atSpot then
                 if canFire("Water") then fireSafe(info.fire) end
@@ -1605,7 +1605,7 @@ local function waterShoreLoop(force, info)
                 end
                 if rose then
                     atSpot = true
-                    best, lastProgress = readStat("Water") or v, tick()
+                    best = readStat("Water") or v
                         setStatus("drinking at the shore")
                 else
                     stopHold()
