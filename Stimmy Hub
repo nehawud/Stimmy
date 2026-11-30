@@ -152,12 +152,6 @@ local Kinds = {
     Food  = { stat = "Food",  flag = "Eating",   fire = fireEat,   prompt = "eat" },
 }
 
-local function isWaterOnlyAnimal()
-    local character = LocalPlayer.Character
-    local animalName = character and character:GetAttribute("AnimalName")
-    return type(animalName) == "string" and animalName:lower() == "flamingo"
-end
-
 local function fireSafe(fn)
     if firing and tick() - firedAt < 3 then return end
     if fn == fireEat then foodRemoteActive = true end
@@ -1906,9 +1900,8 @@ local function foodCarcassLoop(force, info)
 end
 
 local function runCycle(kind, force)
-    -- Flamingos are water-only: reject food cycles even if another feature
-    -- (such as Auto Grow or a delayed resume) tries to start one directly.
-    if kind == "Food" and isWaterOnlyAnimal() then return end
+    -- Food and water are separate stats for scheduling; Flamingos can need
+    -- either one refilled, so allow both cycle types to reach the target.
     -- Never consume a refill cycle while the player is between characters or
     -- before the new animal has finished loading. The scheduler will retry.
     if State.Busy or State.GoingHome or State.RespawnRecovering or not getRoot() then return end
@@ -2176,8 +2169,7 @@ task.spawn(function()
             if State.Drinking and w and w < Config.RefillStart and tick() > Cooldown.Water then
                 table.insert(queue, { "Water", w })
             end
-            if State.Eating and not isWaterOnlyAnimal()
-                and f and f < Config.RefillStart and tick() > Cooldown.Food then
+            if State.Eating and f and f < Config.RefillStart and tick() > Cooldown.Food then
                 table.insert(queue, { "Food", f })
             end
             table.sort(queue, function(a, b) return a[2] < b[2] end)
