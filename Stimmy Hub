@@ -347,6 +347,7 @@ local function moveTo(targetPos, ignoreCancel, stopWhen, speed)
         and (targetPos - root.Position).Unit or Vector3.zero
     local commandedDistance = 0
     local sampleStarted = tick()
+    local sawUnstableMovement = false
     while alive do
         if State.Cancel and not ignoreCancel then return false end
         if stopWhen and stopWhen() then return true end
@@ -354,7 +355,14 @@ local function moveTo(targetPos, ignoreCancel, stopWhen, speed)
         if not root then return false end
         local delta = targetPos - root.Position
         local dist = delta.Magnitude
-        if dist < 0.5 then return true end
+        if dist < 0.5 then
+            -- Only probe a faster speed after the entire tween has completed.
+            -- Any correction during this trip suppresses the increase.
+            if autoTune and not sawUnstableMovement then
+                tuneRecord.speed = math.min(requestedSpeed, spd * 1.05)
+            end
+            return true
+        end
         if tick() > deadline then return false end
         local dt = RunService.Heartbeat:Wait()
         local step = math.min(dist, spd * dt)
@@ -372,9 +380,7 @@ local function moveTo(targetPos, ignoreCancel, stopWhen, speed)
                 if progressRatio < 0.65 then
                     -- Server correction/overshoot: back off decisively.
                     tuneRecord.speed = math.max(1, spd * 0.75)
-                elseif progressRatio > 0.9 then
-                    -- Stable movement: cautiously probe faster, never above the slider.
-                    tuneRecord.speed = math.min(requestedSpeed, spd * 1.05)
+                    sawUnstableMovement = true
                 end
                 spd = math.clamp(tuneRecord.speed, 1, requestedSpeed)
                 -- Recalculate the remaining travel allowance whenever the learned speed changes.
