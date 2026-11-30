@@ -6180,6 +6180,7 @@ SettingsTab:Button({
     end,
 })
 
+do -- Isolate Movement tab runtime locals from the main chunk's Luau register limit.
 -- ================= FLY CONTROLLER =================
 -- This is the only flight implementation. It has no legacy hover-force,
 -- attachment, or secondary flight loop to compete with the selected mode.
@@ -6379,6 +6380,13 @@ MovementTab:Toggle({
     Flag = "WaterWalkEnabled",
     Callback = function(v) Config.WaterWalkEnabled = v == true end,
 })
+
+-- Expose one cleanup entry point so shutdown does not need movement locals.
+env.MovementCleanup = function()
+    stopFly()
+    WalkspeedModifier.setEnabled(false)
+end
+end -- Movement tab local scope
 
 ;(function()
     local waterWalkActive = false
@@ -6794,8 +6802,7 @@ env.AnimalFarmStop = function()
     if VisualsCleanup then pcall(VisualsCleanup) end
     stopHold()
     setNoclip(false)
-    stopFly()
-    WalkspeedModifier.setEnabled(false)
+    if env.MovementCleanup then pcall(env.MovementCleanup) end
     Config.WaterWalkEnabled = false
     if waterWalkConn then waterWalkConn:Disconnect() waterWalkConn = nil end
     if _waterWalkActive then
