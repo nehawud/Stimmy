@@ -181,7 +181,7 @@ local function promptState()
     if not gui then
         -- mobile may use a differently named GUI
         for _, g in ipairs(pg:GetChildren()) do
-            if g:IsA("ScreenGui") and g.Name:lower():find("eatdrink") then gui = g break end
+            if g:IsA("ScreenGui") and g.Name:lower():find("eatdrink") then gui = g; break end
         end
     end
     if not gui then return nil end
@@ -248,7 +248,7 @@ local function applyNoclipPart(part)
 end
 
 local function bindNoclipCharacter(char)
-    if noclipDescendantConn then noclipDescendantConn:Disconnect() noclipDescendantConn = nil end
+    if noclipDescendantConn then noclipDescendantConn:Disconnect(); noclipDescendantConn = nil end
     if not noclipOn or not char then return end
     for _, part in ipairs(char:GetDescendants()) do applyNoclipPart(part) end
     noclipDescendantConn = char.DescendantAdded:Connect(applyNoclipPart)
@@ -269,8 +269,8 @@ local function setNoclip(on)
             end)
         end
     else
-        if noclipDescendantConn then noclipDescendantConn:Disconnect() noclipDescendantConn = nil end
-        if noclipConn then noclipConn:Disconnect() noclipConn = nil end
+        if noclipDescendantConn then noclipDescendantConn:Disconnect(); noclipDescendantConn = nil end
+        if noclipConn then noclipConn:Disconnect(); noclipConn = nil end
         for part, wasCollidable in pairs(touched) do
             if part.Parent then part.CanCollide = wasCollidable end
         end
@@ -732,9 +732,9 @@ local function foodPromptLoop(force, info)
 
     while active() do
         local v = readStat("Food")
-        if not v then leave() return "can't read food stat" end
-        if v >= Config.RefillTarget then stopFoodAction() leave() return "food full" end
-        if not force and shouldYield("Food") then leave() return "paused food, water is low" end
+        if not v then leave(); return "can't read food stat" end
+        if v >= Config.RefillTarget then stopFoodAction(); leave(); return "food full" end
+        if not force and shouldYield("Food") then leave(); return "paused food, water is low" end
         root = getRoot()
 
         if promptNow() or tick() - probeHit < 2 then
@@ -746,7 +746,7 @@ local function foodPromptLoop(force, info)
                 best, lastProgress = v, tick()
                 local near = false
                 for _, sp in ipairs(Spots.Food) do
-                    if (sp.pos - root.Position).Magnitude < 25 then near = true break end
+                    if (sp.pos - root.Position).Magnitude < 25 then near = true; break end
                 end
                 if not near and #Spots.Food < 60 then
                     table.insert(Spots.Food, { pos = root.Position })
@@ -775,7 +775,7 @@ local function foodPromptLoop(force, info)
                 for _, sp in ipairs(Spots.Food) do
                     local seen = false
                     for _, c in ipairs(Visited) do
-                        if (c - sp.pos).Magnitude < Config.SearchRadius * 0.6 then seen = true break end
+                        if (c - sp.pos).Magnitude < Config.SearchRadius * 0.6 then seen = true; break end
                     end
                     if not seen then
                         local d = (sp.pos - root.Position).Magnitude
@@ -924,9 +924,9 @@ local function foodTerrainLoop(force, info)
 
     while active() do
         local v = readStat("Food")
-        if not v then stopHold() return "can't read food stat", false end
-        if v >= Config.RefillTarget then stopFoodAction() stopHold() return "food full", false end
-        if not force and shouldYield("Food") then stopHold() return "paused food, water is low", false end
+        if not v then stopHold(); return "can't read food stat", false end
+        if v >= Config.RefillTarget then stopFoodAction(); stopHold(); return "food full", false end
+        if not force and shouldYield("Food") then stopHold(); return "paused food, water is low", false end
 
         if atSpot then
             if v > best + 0.1 then best, lastProgress = v, tick() end
@@ -960,7 +960,7 @@ local function foodTerrainLoop(force, info)
                 local arrived = moveToShore(target)
                 State.Searching = true
                 refreshNoclip()
-                if State.Cancel or not alive then stopHold() return "stopped", false end
+                if State.Cancel or not alive then stopHold(); return "stopped", false end
                 if not arrived then
                     skip[curKey] = tick() + 120
                 else
@@ -1464,15 +1464,15 @@ local function waterShoreLoop(force, info)
     end
 
     local skip, fails = {}, 0
-    local best, lastProgress = 0, tick()
-    local atSpot, curKey = false, nil
+    local best = 0
+    local atSpot = false
     local currentTarget, currentCell
 
     while active() do
         local v = readStat("Water")
-        if not v then stopHold() return "can't read water stat" end
-        if v >= Config.RefillTarget then stopHold() return "water full" end
-        if not force and shouldYield("Water") then stopHold() return "paused water, food is low" end
+        if not v then stopHold(); return "can't read water stat" end
+        if v >= Config.RefillTarget then stopHold(); return "water full" end
+        if not force and shouldYield("Water") then stopHold(); return "paused water, food is low" end
 
         if atSpot then
             -- Rain can raise the shoreline water while the animal is drinking.
@@ -1539,7 +1539,6 @@ local function waterShoreLoop(force, info)
                 end
                 startHold(currentTarget, backupFace)
                 best = readStat("Water") or best
-                lastProgress = tick()
                 task.wait(1)
             elseif v > best + 0.1 then
                 best = v
@@ -1560,7 +1559,6 @@ local function waterShoreLoop(force, info)
                 Cooldown.Water = tick() + 15
                 return key or "no shoreline found"
             end
-            curKey = key
             local openGp = findOpenShorePoint(gp, cell, standOff)
             if not openGp then
                 skip[key] = tick() + 120
@@ -1577,7 +1575,7 @@ local function waterShoreLoop(force, info)
             local arrived = moveToShore(target)
             State.Searching = true
             refreshNoclip()
-            if State.Cancel or not alive then stopHold() return "stopped" end
+            if State.Cancel or not alive then stopHold(); return "stopped" end
             if not arrived then
                 skip[key] = tick() + 120
                 fails += 1
@@ -1601,7 +1599,7 @@ local function waterShoreLoop(force, info)
                     if canFire("Water") then fireSafe(info.fire) end
                     task.wait(Config.FireInterval)
                     local nv = readStat("Water")
-                    if nv and nv > base + 0.1 then rose = true break end
+                    if nv and nv > base + 0.1 then rose = true; break end
                 end
                 if rose then
                     atSpot = true
@@ -1767,9 +1765,9 @@ local function foodCarcassLoop(force, info)
 
     while active() do
         local food = readStat("Food")
-        if not food then stopHold() return "can't read food stat", false end
-        if food >= Config.RefillTarget then stopFoodAction() stopHold() return "food full", false end
-        if not force and shouldYield("Food") then stopHold() return "paused food, water is low", false end
+        if not food then stopHold(); return "can't read food stat", false end
+        if food >= Config.RefillTarget then stopFoodAction(); stopHold(); return "food full", false end
+        if not force and shouldYield("Food") then stopHold(); return "paused food, water is low", false end
 
         local from = getRoot().Position
         local carcasses = findCarcassesAcrossMap()
@@ -1796,7 +1794,7 @@ local function foodCarcassLoop(force, info)
         local arrived = moveTo(goal)
         State.Searching = true
         refreshNoclip()
-        if not active() then stopHold() return "stopped", false end
+        if not active() then stopHold(); return "stopped", false end
 
         if arrived then
             startHold(goal)
@@ -2193,10 +2191,9 @@ local DIR = "StimmyHub"
 local Values, Elements = {}, {}
 local HitSafe, AuraSafe, refreshHitList, refreshAuraList
 local GroupAutoAddedOwnership = {}
-local applyConfigMinKey, applyConfigAuraKey
+local applyConfigMinKey, applyConfigAuraKey = nil, nil
 local applyConfigQuickBind
-local requestQuickBindCapture, triggerMovementTeleport
-local waterWalkConnection, waterWalkOriginalCanCollide
+
 local QuickBindCodes = {
     KillAura = Enum.KeyCode.T,
     Hitbox = Enum.KeyCode.O,
@@ -2243,6 +2240,7 @@ local function hook(tab)
                 cfg.Callback = function(v)
                     if v ~= nil then Values[flag] = v end
                     if cb then return cb(v) end
+                    return
                 end
             end
             local el = orig(self, cfg)
@@ -2666,7 +2664,7 @@ do
 
     -- Safe-list UI and animal-name lookup have their own function-local register frame.
     local NewWhitelistFactory = (function()
-    local function getWhitelistAnimalName(player)
+    local function _getWhitelistAnimalName(player)
         local model = player and player.Character
         if not model and player then model = workspace:FindFirstChild(player.Name) end
         if not model then return nil end
@@ -2882,7 +2880,7 @@ do
     -- Temporarily trace every exported Hitboxes API function during the 5-second Cobra scan.
     -- Wrappers preserve all arguments, return values, and errors; originals are restored afterward.
     local isCobraCharacter
-    local function installCobraApiTrace()
+    local function _installCobraApiTrace()
         local H = Hitboxes
         if type(H) ~= "table" then
             recordCobraEvent("API TRACE unavailable: Hitboxes module is not loaded")
@@ -3297,7 +3295,7 @@ do
             if type(options) == "table" then
                 for _, option in pairs(options) do
                     local name = type(option) == "table" and (option.Title or option.Name) or option
-                    if name == "Closest" then closestSelected = true break end
+                    if name == "Closest" then closestSelected = true; break end
                 end
             end
             Hit.priorityClosest = closestSelected
@@ -4719,7 +4717,7 @@ do
         Title = "Carcass ESP",
         Value = false,
         Flag = "ESPCarcass",
-        Callback = function(v) ObjectESP.carcass = v ObjectESP.nextScan = 0 end,
+        Callback = function(v) ObjectESP.carcass = v; ObjectESP.nextScan = 0 end,
     })
 
     VisualsTab:Toggle({
@@ -4976,7 +4974,7 @@ Tab:Toggle({
     Title = "Noclip While TP",
     Value = true,
     Flag = "NoclipMove",
-    Callback = function(v) State.NoclipMove = v refreshNoclip() end,
+    Callback = function(v) State.NoclipMove = v; refreshNoclip() end,
 })
 
 local AutoSpawn = { on = false, busy = false, awaitingSpawn = false, character = "StarterCharacter1", lastRequest = 0, lastErrorNotice = 0 }
@@ -5136,7 +5134,7 @@ local function getSavedCardData(savedName)
     return species, growth
 end
 
-local function getAnimalSpeciesForSavedName(savedName)
+local function _getAnimalSpeciesForSavedName(savedName)
     local species = getSavedCardData(savedName)
     return species or "Unknown"
 end
@@ -5510,7 +5508,7 @@ local function refreshAutoSpawnCharacters()
         if not ok then return end
         local unchanged = true
         for i, name in ipairs(names) do
-            if AutoSpawnNames[i] ~= name then unchanged = false break end
+            if AutoSpawnNames[i] ~= name then unchanged = false; break end
         end
         if unchanged then return end
     end
@@ -5810,7 +5808,7 @@ MovementTab:Toggle({
     Title = "Noclip",
     Value = false,
     Flag = "MovementNoclip",
-    Callback = function(v) State.MovementNoclip = v refreshNoclip() end,
+    Callback = function(v) State.MovementNoclip = v; refreshNoclip() end,
 })
 
 MovementTab:Toggle({
@@ -5829,7 +5827,7 @@ end)() -- End isolated Movement tab function
 
 ;(function()
     local waterWalkActive = false
-    RunService.Stepped:Connect(function()
+    local waterWalkConn = RunService.Stepped:Connect(function()
         if Config.WaterWalkEnabled then
             if not waterWalkActive then
                 local waterPart = workspace:FindFirstChild("MainWaterPart")
@@ -5844,6 +5842,14 @@ end)() -- End isolated Movement tab function
             waterWalkActive = false
         end
     end)
+    env.WaterWalkCleanup = function()
+        if waterWalkConn then waterWalkConn:Disconnect(); waterWalkConn = nil end
+        if waterWalkActive then
+            local waterPart = workspace:FindFirstChild("MainWaterPart")
+            if waterPart then waterPart.CanCollide = false end
+            waterWalkActive = false
+        end
+    end
 end)()
 
 
@@ -6838,12 +6844,7 @@ env.AnimalFarmStop = function()
     setNoclip(false)
     if env.MovementCleanup then pcall(env.MovementCleanup) end
     Config.WaterWalkEnabled = false
-    if waterWalkConn then waterWalkConn:Disconnect() waterWalkConn = nil end
-    if _waterWalkActive then
-        local waterPart = workspace:FindFirstChild("MainWaterPart")
-        if waterPart then waterPart.CanCollide = false end
-        _waterWalkActive = false
-    end
+    if env.WaterWalkCleanup then pcall(env.WaterWalkCleanup) end
     if noclipConn then noclipConn:Disconnect() end
     if noclipDescendantConn then noclipDescendantConn:Disconnect() end
     if noclipCharacterConn then noclipCharacterConn:Disconnect() end
