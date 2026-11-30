@@ -3653,6 +3653,30 @@ do
                 return tostring(value or ""):lower():gsub("[^%w]", "")
             end
 
+            local function _editDistanceAtMostOne(a, b)
+                if math.abs(#a - #b) > 1 then return false end
+                local i, j, edits = 1, 1, 0
+                while i <= #a and j <= #b do
+                    if a:sub(i, i) == b:sub(j, j) then
+                        i += 1
+                        j += 1
+                    else
+                        edits += 1
+                        if edits > 1 then return false end
+                        if #a > #b then
+                            i += 1
+                        elseif #b > #a then
+                            j += 1
+                        else
+                            i += 1
+                            j += 1
+                        end
+                    end
+                end
+                if i <= #a or j <= #b then edits += 1 end
+                return edits <= 1
+            end
+
             local function animalNameMatches(animalName, query)
                 local animal, wanted = normalizeName(animalName), normalizeName(query)
                 if #wanted < 2 or #animal == 0 then return false end
