@@ -83,6 +83,7 @@ local State = {
     Busy = false, Cancel = false, InCycle = false,
     ReturnBack = true, NoclipMove = true, MovementNoclip = false,
     Searching = false, ReturnFood = false, GoingHome = false, CurrentKind = nil,
+    RespawnRecovering = false,
 }
 
 local Spots = { Water = {}, Food = {} }                 -- learned spots {pos = Vector3}
@@ -2065,7 +2066,7 @@ end
 -- scheduler
 task.spawn(function()
     while alive and task.wait(1) do
-        if not State.Busy and not State.GoingHome then
+        if not State.RespawnRecovering and not State.Busy and not State.GoingHome then
             local w, f = readStat("Water"), readStat("Food")
             local queue = {}
             if State.Drinking and w and w < Config.RefillStart and tick() > Cooldown.Water then
@@ -2088,6 +2089,51 @@ task.spawn(function()
             end
         end
     end
+end)
+
+-- Recover Auto Eat / Auto Drink after the game replaces the local character.
+-- The current refill cycle is cancelled, then the normal scheduler resumes once
+-- the replacement character has a usable root and the interrupted cycle exits.
+local autoFarmCharacterConn = LocalPlayer.CharacterAdded:Connect(function(character)
+    if not alive then return end
+    State.RespawnRecovering = true
+    State.Cancel = true
+    stopHold()
+
+    task.spawn(function()
+        local humanoid = character:WaitForChild("Humanoid", 20)
+        local root = character:WaitForChild("HumanoidRootPart", 20)
+        if not alive then return end
+
+        if not humanoid or not root then
+            -- Keep the toggles enabled; the scheduler will retry when a usable
+            -- character is present rather than requiring the user to toggle again.
+            State.RespawnRecovering = false
+            return
+        end
+
+        local deadline = tick() + 20
+        while alive and State.Busy and tick() < deadline do
+            task.wait(0.1)
+        end
+        if not alive then return end
+
+        -- A respawn resets the game's eating/drinking state, so discard the old
+        -- character's local action bookkeeping and let a fresh cycle begin.
+        stopHold()
+        foodRemoteActive = false
+        WaterOrigin, LastWaterPos = nil, nil
+        State.Busy = false
+        State.InCycle = false
+        State.Searching = false
+        State.CurrentKind = nil
+        State.GoingHome = false
+        State.Cancel = false
+        refreshNoclip()
+        task.wait(0.5)
+        State.RespawnRecovering = false
+        setStatus((State.Eating or State.Drinking) and "waiting for refill" or "idle")
+    end)
 end)
 
 -- ================= UI =================
