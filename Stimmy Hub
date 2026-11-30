@@ -4883,9 +4883,6 @@ local weatherRenderConn = RunService.RenderStepped:Connect(function()
 
 end)
 
-local MovementTab = Window:Tab({ Title = "Movement", Icon = "move" })
-hook(MovementTab)
-
 -- ================= TAB 1: FARM =================
 local Tab = Window:Tab({ Title = "Farm", Icon = "leaf" })
 hook(Tab)
@@ -6180,7 +6177,10 @@ SettingsTab:Button({
     end,
 })
 
-do -- Isolate Movement tab runtime locals from the main chunk's Luau register limit.
+;(function() -- Compile the entire Movement tab in its own function/register frame.
+local MovementTab = Window:Tab({ Title = "Movement", Icon = "move" })
+hook(MovementTab)
+
 -- ================= FLY CONTROLLER =================
 -- This is the only flight implementation. It has no legacy hover-force,
 -- attachment, or secondary flight loop to compete with the selected mode.
@@ -6386,7 +6386,7 @@ env.MovementCleanup = function()
     stopFly()
     WalkspeedModifier.setEnabled(false)
 end
-end -- Movement tab local scope
+end)() -- End isolated Movement tab function
 
 ;(function()
     local waterWalkActive = false
