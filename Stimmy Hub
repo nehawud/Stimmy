@@ -49,7 +49,6 @@ local Config = {
     UrgentBelow = 50,    -- if the other enabled stat is below this, switch to it
     RefillTarget = 100,  -- keep going until this
     TweenSpeed = 30,     -- studs per second (1-60)
-    TravelMethod = "Tween", -- "Tween" or short-step "Blink" movement
     HeightOffset = 3,    -- how far above the source to stand
     StandMode = "surface_up",
     NoTeleport = false,
@@ -556,38 +555,16 @@ local function groundY(x, z, refY)
 end
 
 
--- Shared travel method for shoreline/grass approach movement.
+-- Shoreline/grass approach always uses the shared tween movement function.
 local function moveToShore(targetPos, ignoreCancel)
-    if Config.TravelMethod ~= "Blink" then
-        -- Vertical displacement can happen when a tree canopy presses the character
-        -- down. Treat arrival as horizontal proximity so the shoreline is still usable.
-        return moveTo(targetPos, ignoreCancel, function()
-            local currentRoot = getRoot()
-            if not currentRoot then return false end
-            local offset = currentRoot.Position - targetPos
-            return Vector3.new(offset.X, 0, offset.Z).Magnitude < 1.25
-        end)
-    end
-
-    -- Blink advances in short hops rather than making one long movement.
-    local root = getRoot()
-    if not root then return false end
-    local started = tick()
-    local maxTime = (root.Position - targetPos).Magnitude * 0.1 + 8
-    while alive do
-        if State.Cancel and not ignoreCancel then return false end
-        root = getRoot()
-        if not root then return false end
-        local delta = targetPos - root.Position
-        local distance = delta.Magnitude
-        if distance < 0.5 then return true end
-        if tick() - started > maxTime then return false end
-        -- Blink teleports forward in one-stud increments, without tween interpolation.
-        root.CFrame = root.CFrame + delta.Unit * math.min(1, distance)
-        root.AssemblyLinearVelocity = Vector3.zero
-        task.wait()
-    end
-    return false
+    -- Vertical displacement can happen when a tree canopy presses the character
+    -- down. Treat arrival as horizontal proximity so the shoreline is still usable.
+    return moveTo(targetPos, ignoreCancel, function()
+        local currentRoot = getRoot()
+        if not currentRoot then return false end
+        local offset = currentRoot.Position - targetPos
+        return Vector3.new(offset.X, 0, offset.Z).Magnitude < 1.25
+    end)
 end
 
 -- lazy expanding-ring search: nearest spots first, then further out
@@ -4911,20 +4888,6 @@ local FoodLabel   = Tab:Paragraph({ Title = "Food: ..." })
 local StatusLabel = Tab:Paragraph({ Title = "Status: Idle" })
 
 local DrinkToggle, EatToggle
-
-Tab:Dropdown({
-    Title = "Travel Method",
-    Values = { "Blink", "Tween" },
-    Value = Config.TravelMethod,
-    Multi = false,
-    AllowNone = false,
-    SearchBarEnabled = false,
-    Callback = function(value)
-        if value == "Blink" or value == "Tween" then
-            Config.TravelMethod = value
-        end
-    end,
-})
 
 DrinkToggle = Tab:Toggle({
     Title = "Auto Drink",
