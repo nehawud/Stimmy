@@ -6765,6 +6765,7 @@ env.AnimalFarmStop = function()
     if weatherWorkspaceChildConn then weatherWorkspaceChildConn:Disconnect() end
     if weatherRenderConn then weatherRenderConn:Disconnect() end
     if keyConn then keyConn:Disconnect() end
+    if autoFarmCharacterConn then autoFarmCharacterConn:Disconnect() end
     if HitboxCleanup then pcall(HitboxCleanup) end
     if VisualsCleanup then pcall(VisualsCleanup) end
     stopHold()
