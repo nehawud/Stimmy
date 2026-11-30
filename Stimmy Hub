@@ -1786,7 +1786,7 @@ local function foodCarcassLoop(force, info)
     while active() do
         local food = readStat("Food")
         if not food then stopHold() return "can't read food stat", false end
-        if food >= Config.RefillTarget then nudgeAwayFrom(target.pos) stopFoodAction() stopHold() return "food full", false end
+        if food >= Config.RefillTarget then nudgeAwayFrom((getRoot() and getRoot().Position) or Vector3.zero) stopFoodAction() stopHold() return "food full", false end
         if not force and shouldYield("Food") then stopHold() return "paused food, water is low", false end
 
         local from = getRoot().Position
