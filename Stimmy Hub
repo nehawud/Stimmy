@@ -335,8 +335,7 @@ local function moveTo(targetPos, ignoreCancel, stopWhen, speed)
     local spd = autoTune and tuneRecord.speed or requestedSpeed
     local startDistance = (root.Position - targetPos).Magnitude
     local t0 = tick()
-    -- Allow extra time for adaptive reductions without letting a stuck move run forever.
-    local maxTime = startDistance / (autoTune and math.max(1, requestedSpeed * 0.2) or spd) * 2 + 5
+    local deadline = t0 + startDistance / spd * 2 + 5
     local sampleOrigin = root.Position
     local sampleDirection = (targetPos - root.Position).Magnitude > 0
         and (targetPos - root.Position).Unit or Vector3.zero
@@ -350,7 +349,7 @@ local function moveTo(targetPos, ignoreCancel, stopWhen, speed)
         local delta = targetPos - root.Position
         local dist = delta.Magnitude
         if dist < 0.5 then return true end
-        if tick() - t0 > maxTime then return false end
+        if tick() > deadline then return false end
         local dt = RunService.Heartbeat:Wait()
         local step = math.min(dist, spd * dt)
         root.CFrame = root.CFrame + delta.Unit * step
@@ -372,6 +371,8 @@ local function moveTo(targetPos, ignoreCancel, stopWhen, speed)
                     tuneRecord.speed = math.min(requestedSpeed, spd * 1.05)
                 end
                 spd = math.clamp(tuneRecord.speed, 1, requestedSpeed)
+                -- Recalculate the remaining travel allowance whenever the learned speed changes.
+                deadline = tick() + (targetPos - currentRoot.Position).Magnitude / spd * 2 + 5
                 sampleOrigin = currentRoot.Position
                 local nextDelta = targetPos - currentRoot.Position
                 sampleDirection = nextDelta.Magnitude > 0 and nextDelta.Unit or Vector3.zero
