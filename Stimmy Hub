@@ -4194,8 +4194,12 @@ do
 
     local function hideAll(o)
         for _, d in pairs(o) do
-            if d == o.glow then d.Enabled = false else d.Visible = false end
+            if d ~= o.glow then d.Visible = false end
         end
+    end
+
+    local function hideGlow(o)
+        if o.glow then o.glow.Enabled = false end
     end
 
     local function destroyObjects(o)
@@ -4431,21 +4435,26 @@ do
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         local root = char and char:FindFirstChild("HumanoidRootPart")
         if not (ESP.on and not Values.StreamProofEnabled and char and hum and root and hum.Health > 0) then
+            hideGlow(o)
             hideAll(o)
             return
         end
 
         local distanceFromCamera = (Camera.CFrame.Position - root.Position).Magnitude
         if ESP.maxDistance > 0 and distanceFromCamera > ESP.maxDistance then
+            hideGlow(o)
             hideAll(o)
             return
         end
 
+        -- Keep the 3D Highlight independent from 2D screen projection. This
+        -- prevents close camera angles and off-screen box math from hiding glow.
         if ESP.glow then
             if not o.glow or o.glow.Adornee ~= char then
                 if o.glow then o.glow:Destroy() end
                 o.glow = Instance.new("Highlight")
                 o.glow.Name = "AnimalFarmESPGlow"
+                o.glow.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
                 o.glow.Parent = char
             end
             o.glow.Adornee = char
@@ -4467,18 +4476,18 @@ do
 
         local topWorld = cf.Position + Vector3.new(0, size.Y / 2, 0)
         local bottomWorld = cf.Position - Vector3.new(0, size.Y / 2, 0)
-        local topScreen, onTop = Camera:WorldToViewportPoint(topWorld)
-        local bottomScreen, onBottom = Camera:WorldToViewportPoint(bottomWorld)
-        if topScreen.Z <= 0 or not (onTop or onBottom) then
+        local topScreen = Camera:WorldToViewportPoint(topWorld)
+        local bottomScreen = Camera:WorldToViewportPoint(bottomWorld)
+        local rootScreen = Camera:WorldToViewportPoint(root.Position)
+        if rootScreen.Z <= 0 or topScreen.Z <= 0 and bottomScreen.Z <= 0 then
             hideAll(o)
             return
         end
 
-        local height = math.abs(topScreen.Y - bottomScreen.Y)
-        if height < 2 then
-            hideAll(o)
-            return
-        end
+        -- Clamp extreme close-up projections so one bad frame cannot create
+        -- enormous Drawing coordinates or a one-frame ESP disappearance.
+        local rawHeight = math.abs(topScreen.Y - bottomScreen.Y)
+        local height = math.clamp(rawHeight, 2, Camera.ViewportSize.Y * 2)
         local width = height * 0.62
         local cx = (topScreen.X + bottomScreen.X) / 2
         local boxTop = math.min(topScreen.Y, bottomScreen.Y)
@@ -5602,7 +5611,7 @@ hook(MovementTab)
 -- ================= FLY CONTROLLER =================
 -- This is the only flight implementation. It has no legacy hover-force,
 -- attachment, or secondary flight loop to compete with the selected mode.
-local FlyController = { connection = nil }
+local FlyController = { connection = nil, humanoid = nil }
 
 local function stopFly()
     Config.FlyEnabled = false
@@ -5610,6 +5619,9 @@ local function stopFly()
         FlyController.connection:Disconnect()
         FlyController.connection = nil
     end
+    local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildWhichIsA("Humanoid")
+    if humanoid then pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.GettingUp) end) end
+    FlyController.humanoid = nil
 end
 
 local function startFly()
@@ -5622,28 +5634,34 @@ local function startFly()
         local camera = workspace.CurrentCamera
         if not root or not camera then return end
 
-        local direction = Vector3.zero
+        local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildWhichIsA("Humanoid")
+        if humanoid and FlyController.humanoid ~= humanoid then
+            FlyController.humanoid = humanoid
+            pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Physics) end)
+        end
+
+        local horizontal = Vector3.zero
+        local vertical = 0
         if not UIS:GetFocusedTextBox() then
-            if UIS:IsKeyDown(Enum.KeyCode.W) then direction += camera.CFrame.LookVector end
-            if UIS:IsKeyDown(Enum.KeyCode.S) then direction -= camera.CFrame.LookVector end
-            if UIS:IsKeyDown(Enum.KeyCode.D) then direction += camera.CFrame.RightVector end
-            if UIS:IsKeyDown(Enum.KeyCode.A) then direction -= camera.CFrame.RightVector end
-            if UIS:IsKeyDown(Enum.KeyCode.Space) then direction += Vector3.yAxis end
-            if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then direction -= Vector3.yAxis end
+            local forward = Vector3.new(camera.CFrame.LookVector.X, 0, camera.CFrame.LookVector.Z)
+            local right = Vector3.new(camera.CFrame.RightVector.X, 0, camera.CFrame.RightVector.Z)
+            if forward.Magnitude > 0 then forward = forward.Unit end
+            if right.Magnitude > 0 then right = right.Unit end
+            if UIS:IsKeyDown(Enum.KeyCode.W) then horizontal += forward end
+            if UIS:IsKeyDown(Enum.KeyCode.S) then horizontal -= forward end
+            if UIS:IsKeyDown(Enum.KeyCode.D) then horizontal += right end
+            if UIS:IsKeyDown(Enum.KeyCode.A) then horizontal -= right end
+            if UIS:IsKeyDown(Enum.KeyCode.Space) then vertical += 1 end
+            if UIS:IsKeyDown(Enum.KeyCode.LeftControl) then vertical -= 1 end
         end
 
         local speed = math.clamp(tonumber(Config.FlySpeed) or 10, 10, 200)
-        if Config.FlyMode == "Velocity" then
-            -- Physics-based movement. Zero velocity while idle keeps the character airborne.
-            root.AssemblyLinearVelocity = direction.Magnitude > 0
-                and direction.Unit * speed or Vector3.zero
-        else
-            -- Direct CFrame movement; does not use the Velocity mode's movement path.
-            if direction.Magnitude > 0 then
-                root.CFrame = root.CFrame + direction.Unit * speed * math.min(dt, 0.1)
-            end
-            root.AssemblyLinearVelocity = Vector3.zero
-        end
+        if horizontal.Magnitude > 1 then horizontal = horizontal.Unit end
+        root.AssemblyLinearVelocity = Vector3.new(
+            horizontal.X * speed,
+            vertical * speed,
+            horizontal.Z * speed
+        )
     end)
 end
 
@@ -5656,10 +5674,13 @@ local function setFlyEnabled(enabled)
     end
 end
 
-local WalkspeedModifier = { on = false, value = 16, mode = "Walkspeed", humanoid = nil, original = nil, walkConn = nil, charConn = nil, velocityConn = nil }
+local WalkspeedModifier = { on = false, value = 2, humanoid = nil, original = nil, walkConn = nil, charConn = nil }
 
 local function disconnectWalkspeedHumanoid(restore)
-    if WalkspeedModifier.walkConn then WalkspeedModifier.walkConn:Disconnect(); WalkspeedModifier.walkConn = nil end
+    if WalkspeedModifier.walkConn then
+        WalkspeedModifier.walkConn:Disconnect()
+        WalkspeedModifier.walkConn = nil
+    end
     local humanoid = WalkspeedModifier.humanoid
     if restore and humanoid and humanoid.Parent and WalkspeedModifier.original then
         pcall(function() humanoid.WalkSpeed = WalkspeedModifier.original end)
@@ -5675,8 +5696,12 @@ WalkspeedModifier.bindHumanoid = function(character)
     WalkspeedModifier.humanoid = humanoid
     WalkspeedModifier.original = humanoid.WalkSpeed
     local function apply()
-        if WalkspeedModifier.on and humanoid.Parent and humanoid.WalkSpeed ~= WalkspeedModifier.value then
-            humanoid.WalkSpeed = WalkspeedModifier.value
+        if WalkspeedModifier.on and humanoid.Parent then
+            local baseSpeed = WalkspeedModifier.original or 16
+            local targetSpeed = baseSpeed * WalkspeedModifier.value
+            if math.abs(humanoid.WalkSpeed - targetSpeed) > 0.01 then
+                humanoid.WalkSpeed = targetSpeed
+            end
         end
     end
     apply()
@@ -5684,40 +5709,17 @@ WalkspeedModifier.bindHumanoid = function(character)
 end
 
 WalkspeedModifier.setEnabled = function(enabled)
-    if WalkspeedModifier.velocityConn then
-        WalkspeedModifier.velocityConn:Disconnect()
-        WalkspeedModifier.velocityConn = nil
-    end
     if WalkspeedModifier.charConn then
         WalkspeedModifier.charConn:Disconnect()
         WalkspeedModifier.charConn = nil
     end
     disconnectWalkspeedHumanoid(true)
-    WalkspeedModifier.on = enabled
-    if not enabled then return end
-
-    if WalkspeedModifier.mode == "Velocity" then
-        WalkspeedModifier.velocityConn = RunService.Heartbeat:Connect(function()
-            if not WalkspeedModifier.on or WalkspeedModifier.mode ~= "Velocity" then return end
-            local character = LocalPlayer.Character
-            local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
-            local root = getRoot()
-            if not (humanoid and root) then return end
-            local direction = humanoid.MoveDirection
-            local current = root.AssemblyLinearVelocity
-            if direction.Magnitude > 0 then
-                local horizontal = direction.Unit * WalkspeedModifier.value
-                root.AssemblyLinearVelocity = Vector3.new(horizontal.X, current.Y, horizontal.Z)
-            else
-                root.AssemblyLinearVelocity = Vector3.new(0, current.Y, 0)
-            end
-        end)
-    else
-        WalkspeedModifier.charConn = LocalPlayer.CharacterAdded:Connect(function(character)
-            task.defer(WalkspeedModifier.bindHumanoid, character)
-        end)
-        WalkspeedModifier.bindHumanoid(LocalPlayer.Character)
-    end
+    WalkspeedModifier.on = enabled == true
+    if not WalkspeedModifier.on then return end
+    WalkspeedModifier.charConn = LocalPlayer.CharacterAdded:Connect(function(character)
+        task.defer(WalkspeedModifier.bindHumanoid, character)
+    end)
+    WalkspeedModifier.bindHumanoid(LocalPlayer.Character)
 end
 
 MovementTab:Toggle({
@@ -5727,52 +5729,27 @@ MovementTab:Toggle({
     Callback = function(value) WalkspeedModifier.setEnabled(value) end,
 })
 
-MovementTab:Dropdown({
-    Title = "Walkspeed Mode",
-    Values = { "Walkspeed", "Velocity" },
-    Value = WalkspeedModifier.mode,
-    Flag = "WalkspeedMode",
-    Callback = function(value)
-        local selected = type(value) == "table" and (value.Title or value.Name or value[1]) or value
-        if selected == "Walkspeed" or selected == "Velocity" then
-            WalkspeedModifier.mode = selected
-            if WalkspeedModifier.on then WalkspeedModifier.setEnabled(true) end
-        end
-    end,
-})
-
 MovementTab:Slider({
-    Title = "Walkspeed",
-    Step = 1,
-    Value = { Min = 1, Max = 60, Default = WalkspeedModifier.value },
+    Title = "Walkspeed Multiplier",
+    Step = 0.1,
+    Value = { Min = 1, Max = 5, Default = WalkspeedModifier.value },
     Flag = "WalkspeedValue",
     Callback = function(value)
-        WalkspeedModifier.value = math.clamp(value, 1, 60)
-        if WalkspeedModifier.on and WalkspeedModifier.humanoid then
-            pcall(function() WalkspeedModifier.humanoid.WalkSpeed = WalkspeedModifier.value end)
+        WalkspeedModifier.value = math.clamp(tonumber(value) or 1, 1, 5)
+        if WalkspeedModifier.on and WalkspeedModifier.humanoid and WalkspeedModifier.original then
+            pcall(function()
+                WalkspeedModifier.humanoid.WalkSpeed = WalkspeedModifier.original * WalkspeedModifier.value
+            end)
         end
     end,
 })
 
--- Fly controls: Velocity and CFrame remain separate movement implementations.
+-- Single stable flight controller; Space rises and LeftControl descends.
 MovementTab:Toggle({
     Title = "Fly Enabled",
     Value = false,
     Flag = "FlyOn",
     Callback = function(v) setFlyEnabled(v) end,
-})
-
-MovementTab:Dropdown({
-    Title = "Fly Mode",
-    Values = { "Velocity", "CFrame" },
-    Value = Config.FlyMode,
-    Flag = "FlyMode",
-    Callback = function(value)
-        local selected = type(value) == "table" and (value.Title or value.Name or value[1]) or value
-        if selected == "Velocity" or selected == "CFrame" then
-            Config.FlyMode = selected
-        end
-    end,
 })
 
 MovementTab:Slider({
