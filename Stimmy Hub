@@ -3599,7 +3599,16 @@ do
         end)()),
     }
 
-    return { state = Aura }
+    return {
+        state = Aura,
+        attackTarget = function(humanoid)
+            local remote = getAttackRemote()
+            if remote and humanoid and humanoid.Health > 0 then
+                remote:FireServer(humanoid)
+            end
+        end,
+        range = AURA_RANGE,
+    }
     end)()
 
     -- Anti Grab runs in its own function scope so its locals never consume
@@ -5052,6 +5061,133 @@ EatToggle = Tab:Toggle({
             task.spawn(stopFoodAction)
         end
         -- The scheduler starts this once the animal and stat UI are ready.
+    end,
+})
+
+-- Travel to the nearest eligible player as a carnivore, then use the same
+-- attack remote as Kill Aura once within its normal range. Auto Eat can take
+-- over after the target dies and the game creates its carcass.
+local AutoTravelAuraFeature = AuraFeature\nlocal AutoTravelPlayers = (function()
+    local feature = { on = false }
+    local function nearestPlayer()
+        local myRoot = getRoot()
+        if not myRoot then return nil end
+        local best, bestDistance
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player ~= LocalPlayer and not (AuraSafe and AuraSafe[player.Name]) then
+                local character = player.Character
+                local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+                local root = character and character:FindFirstChild("HumanoidRootPart")
+                if humanoid and humanoid.Health > 0 and root then
+                    local distance = (root.Position - myRoot.Position).Magnitude
+                    if not bestDistance or distance < bestDistance then
+                        best = { player = player, character = character, humanoid = humanoid, root = root }
+                        bestDistance = distance
+                    end
+                end
+            end
+        end
+        return best
+    end
+
+    task.spawn(function()
+        while alive do
+            task.wait(0.35)
+            if feature.on then
+                if getLocalDiet() ~= "Carnivore" then
+                    feature.on = false
+                    notify("Auto Travel To Players", "This feature only works on carnivores.")
+                    if AutoTravelToggle then pcall(function() AutoTravelToggle:Set(false) end) end
+                elseif not State.Busy and not State.GoingHome and not State.RespawnRecovering then
+                    local target = nearestPlayer()
+                    local character = LocalPlayer.Character
+                    local animalName = character and character:GetAttribute("AnimalName")
+                    if target and character and animalName then
+                        State.Busy, State.Cancel, State.CurrentKind = true, false, "PlayerHunt"
+                        refreshNoclip()
+                        local ok, err = pcall(function()
+                            setStatus("traveling to nearest player")
+                            while alive and feature.on and not State.Cancel
+                                and not State.RespawnRecovering and LocalPlayer.Character == character
+                                and character:GetAttribute("AnimalName") == animalName
+                                and getLocalDiet() == "Carnivore" do
+                                local targetCharacter = target.player.Character
+                                local targetHumanoid = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
+                                local targetRoot = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
+                                if not targetHumanoid or targetHumanoid.Health <= 0 or not targetRoot then break end
+
+                                local myRoot = getRoot()
+                                if not myRoot then break end
+                                local distance = (targetRoot.Position - myRoot.Position).Magnitude
+                                if distance > 24 then
+                                    local away = Vector3.new(myRoot.Position.X - targetRoot.Position.X, 0,
+                                        myRoot.Position.Z - targetRoot.Position.Z)
+                                    if away.Magnitude < 0.1 then
+                                        local look = targetRoot.CFrame.LookVector
+                                        away = Vector3.new(-look.X, 0, -look.Z)
+                                    end
+                                    if away.Magnitude < 0.1 then away = Vector3.new(1, 0, 0) end
+                                    local goal = targetRoot.Position + away.Unit * 20
+                                        + Vector3.new(0, myRoot.Position.Y - targetRoot.Position.Y, 0)
+                                    setStatus("traveling to nearest player")
+                                    moveTo(goal, true, function()
+                                        local currentCharacter = target.player.Character
+                                        local currentRoot = currentCharacter and currentCharacter:FindFirstChild("HumanoidRootPart")
+                                        local currentHumanoid = currentCharacter and currentCharacter:FindFirstChildOfClass("Humanoid")
+                                        local currentPlayerRoot = getRoot()
+                                        return not alive or not feature.on or State.Cancel or State.RespawnRecovering
+                                            or LocalPlayer.Character ~= character
+                                            or character:GetAttribute("AnimalName") ~= animalName
+                                            or getLocalDiet() ~= "Carnivore"
+                                            or not currentRoot or not currentHumanoid or currentHumanoid.Health <= 0
+                                            or not currentPlayerRoot
+                                            or (currentRoot.Position - currentPlayerRoot.Position).Magnitude <= 24
+                                    end)
+                                else
+                                    setStatus("attacking nearest player")
+                                    AutoTravelAuraFeature.attackTarget(targetHumanoid)
+                                    task.wait(math.max(0.1, AutoTravelAuraFeature.state.delay or 0.5))
+                                end
+                            end
+                            if target.player.Character ~= target.character
+                                or not target.character.Parent
+                                or (target.humanoid and target.humanoid.Health <= 0) then
+                                setStatus("player defeated, looking for next target")
+                                task.wait(1)
+                            end
+                        end)
+                        State.Busy, State.CurrentKind = false, nil
+                        refreshNoclip()
+                        if not ok then warn("[AnimalFarm] auto travel players error: " .. tostring(err)) end
+                        if feature.on and alive and not State.RespawnRecovering then
+                            setStatus("waiting for nearest player")
+                        end
+                    end
+                end
+            end
+        end
+    end)
+
+    return {
+        setEnabled = function(value) feature.on = value == true end,
+    }
+end)()
+
+local AutoTravelToggle
+AutoTravelToggle = Tab:Toggle({
+    Title = "Auto Travel To Players",
+    Value = false,
+    Flag = "AutoTravelPlayers",
+    Callback = function(value)
+        if value and getLocalDiet() ~= "Carnivore" then
+            notify("Auto Travel To Players", "This feature only works on carnivores.")
+            pcall(function() AutoTravelToggle:Set(false) end)
+            return
+        end
+        AutoTravelPlayers.setEnabled(value)
+        if not value and State.Busy and State.CurrentKind == "PlayerHunt" then
+            State.Cancel = true
+        end
     end,
 })
 
