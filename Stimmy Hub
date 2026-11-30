@@ -1807,6 +1807,8 @@ local function findCarcassesAcrossMap()
     return found
 end
 
+local AutoTravelPlayers
+
 local function foodCarcassLoop(force, info)
     local function active()
         return alive and not State.Cancel and (force or State[info.flag]) and getRoot() ~= nil
@@ -5087,7 +5089,8 @@ EatToggle = Tab:Toggle({
 
 -- Optional player targets are considered only by Auto Eat's carnivore carcass search.
 -- This intentionally has no background hunting loop: Auto Eat controls when hunger needs refilling.
-local AutoTravelPlayers = (function()
+local AutoTravelAuraFeature = AuraFeature
+AutoTravelPlayers = (function()
     local feature = { on = false }
 
     local function nearestPlayer(from)
