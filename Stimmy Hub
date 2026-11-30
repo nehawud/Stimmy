@@ -136,15 +136,58 @@ local function fireEat()
     StateRemote:InvokeServer("Eating")
 end
 
--- The game's Eating substate is toggled through the same remote. Only send
--- the stop request if this script has actually started eating.
+-- Stop through the same in-world prompt the player sees ("Click E to stop
+-- eating" / mobile "Tap to stop eating"). Fall back to the game's state remote
+-- if the stop prompt is not available.
+local function activateFoodStopPrompt()
+    if not promptStop("Food") then return false end
+
+    local gui = LocalPlayer.PlayerGui:FindFirstChild("EatDrinkDisplayScreenGui")
+    if not gui then
+        for _, child in ipairs(LocalPlayer.PlayerGui:GetChildren()) do
+            if child:IsA("ScreenGui") and child.Name:lower():find("eatdrink") then
+                gui = child
+                break
+            end
+        end
+    end
+
+    if gui then
+        for _, item in ipairs(gui:GetDescendants()) do
+            if item:IsA("TextButton") and item.Visible then
+                local label = tostring(item.Text or ""):lower()
+                if label:find("stop") or label:find("cancel") then
+                    local ok = pcall(function() item:Activate() end)
+                    if ok then return true end
+                end
+            end
+        end
+    end
+
+    -- Desktop prompt: the game's own stop action is bound to E.
+    local ok = pcall(function()
+        local input = game:GetService("VirtualInputManager")
+        input:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+        task.wait(0.05)
+        input:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+    end)
+    return ok
+end
+
+-- Only stop an eating action that this script actually started.
 local function stopFoodAction()
     if foodRemoteActive then
-        -- Let any queued start request finish before sending the stop request.
+        -- Let any queued start request finish before sending the stop action.
         local deadline = tick() + 2
         while firing and tick() < deadline do task.wait(0.05) end
+        local stoppedByPrompt = false
+        pcall(function()
+            stoppedByPrompt = activateFoodStopPrompt()
+        end)
         foodRemoteActive = false
-        pcall(function() StateRemote:InvokeServer("Eating") end)
+        if not stoppedByPrompt then
+            pcall(function() StateRemote:InvokeServer("Eating") end)
+        end
     end
 end
 
