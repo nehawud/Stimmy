@@ -3538,7 +3538,8 @@ do
     local function auraStep()
         local remote = getAttackRemote()
         if not remote then return end
-        local hum = pickAuraTarget()
+        local forced = Aura.forcedTarget
+        local hum = forced and forced.Parent and forced.Health > 0 and forced or pickAuraTarget()
         if hum then
             remote:FireServer(hum)
         end
@@ -3659,6 +3660,9 @@ do
         state = Aura,
         setEnabled = function(value)
             Aura.on = value == true
+        end,
+        setForcedTarget = function(humanoid)
+            Aura.forcedTarget = humanoid
         end,
         attackTarget = function(humanoid)
             local remote = getAttackRemote()
@@ -5162,10 +5166,15 @@ AutoTravelPlayers = (function()
         if not character or not animalName or getLocalDiet() ~= "Carnivore" then return false end
 
         setStatus("player is closer than carcasses, traveling to player")
+        if not AutoTravelAuraFeature then
+            setStatus("Kill Aura feature reference unavailable")
+            return false
+        end
         while active() and feature.on and LocalPlayer.Character == character
             and character:GetAttribute("AnimalName") == animalName
             and getLocalDiet() == "Carnivore" do
             if target.player.Character ~= target.character then
+                AutoTravelAuraFeature.setForcedTarget(nil)
                 return true, target.root and target.root.Position
             end
             local targetCharacter = target.player.Character
@@ -5174,15 +5183,22 @@ AutoTravelPlayers = (function()
             if not targetHumanoid or targetHumanoid.Health <= 0 or not targetRoot then
                 local deathPosition = targetRoot and targetRoot.Position
                     or (target.root and target.root.Position)
+                AutoTravelAuraFeature.setForcedTarget(nil)
                 return true, deathPosition
             end
 
+            AutoTravelAuraFeature.setForcedTarget(targetHumanoid)
             local myRoot = getRoot()
-            if not myRoot then return false end
+            if not myRoot then
+                AutoTravelAuraFeature.setForcedTarget(nil)
+                return false
+            end
             local distance = (targetRoot.Position - myRoot.Position).Magnitude
             if distance > 3 then
-                -- Move directly to the target's root/body position; player collision is not needed.
-                local goal = targetRoot.Position
+                -- Enter the target's body space without landing exactly on the root center.
+                local towardMe = myRoot.Position - targetRoot.Position
+                local offset = towardMe.Magnitude > 0.01 and towardMe.Unit * 1.5 or Vector3.zero
+                local goal = targetRoot.Position + offset
                 moveTo(goal, true, function()
                     local currentCharacter = target.player.Character
                     local currentRoot = currentCharacter and currentCharacter:FindFirstChild("HumanoidRootPart")
@@ -5197,15 +5213,12 @@ AutoTravelPlayers = (function()
                         or (currentRoot.Position - currentPlayerRoot.Position).Magnitude <= 3
                 end)
             else
-                if not AutoTravelAuraFeature then
-                    setStatus("Kill Aura feature reference unavailable")
-                    return false
-                end
                 setStatus("attacking player for food")
-                AutoTravelAuraFeature.attackTarget(targetHumanoid)
+                -- Kill Aura's single background loop handles the attack remote.
                 task.wait(math.max(0.1, AutoTravelAuraFeature.state.delay or 0.5))
             end
         end
+        AutoTravelAuraFeature.setForcedTarget(nil)
         return false
     end
 
