@@ -5709,19 +5709,50 @@ local function setFlyEnabled(enabled)
     end
 end
 
-local WalkspeedModifier = { on = false, value = 32, humanoid = nil, original = nil, updateConn = nil, charConn = nil }
+local WalkspeedModifier = { on = false, value = 2, humanoid = nil, baseSpeed = nil, lastApplied = nil, updateConn = nil, speedConn = nil, charConn = nil }
+
+local function getWalkspeedInput()
+    if UIS:GetFocusedTextBox() then return false end
+    return UIS:IsKeyDown(Enum.KeyCode.W)
+        or UIS:IsKeyDown(Enum.KeyCode.A)
+        or UIS:IsKeyDown(Enum.KeyCode.S)
+        or UIS:IsKeyDown(Enum.KeyCode.D)
+        or UIS:IsKeyDown(Enum.KeyCode.Up)
+        or UIS:IsKeyDown(Enum.KeyCode.Down)
+        or UIS:IsKeyDown(Enum.KeyCode.Left)
+        or UIS:IsKeyDown(Enum.KeyCode.Right)
+end
+
+local function applyWalkspeed()
+    local humanoid = WalkspeedModifier.humanoid
+    if not WalkspeedModifier.on or not humanoid or not humanoid.Parent then return end
+    local baseSpeed = WalkspeedModifier.baseSpeed or humanoid.WalkSpeed
+    local multiplier = math.clamp(tonumber(WalkspeedModifier.value) or 2, 1, 6)
+    local desiredSpeed = getWalkspeedInput() and (baseSpeed * multiplier) or baseSpeed
+    if math.abs(humanoid.WalkSpeed - desiredSpeed) > 0.01 then
+        WalkspeedModifier.lastApplied = desiredSpeed
+        humanoid.WalkSpeed = desiredSpeed
+    else
+        WalkspeedModifier.lastApplied = desiredSpeed
+    end
+end
 
 local function disconnectWalkspeedHumanoid(restore)
     if WalkspeedModifier.updateConn then
         WalkspeedModifier.updateConn:Disconnect()
         WalkspeedModifier.updateConn = nil
     end
+    if WalkspeedModifier.speedConn then
+        WalkspeedModifier.speedConn:Disconnect()
+        WalkspeedModifier.speedConn = nil
+    end
     local humanoid = WalkspeedModifier.humanoid
-    if restore and humanoid and humanoid.Parent and WalkspeedModifier.original then
-        pcall(function() humanoid.WalkSpeed = WalkspeedModifier.original end)
+    if restore and humanoid and humanoid.Parent and WalkspeedModifier.baseSpeed then
+        pcall(function() humanoid.WalkSpeed = WalkspeedModifier.baseSpeed end)
     end
     WalkspeedModifier.humanoid = nil
-    WalkspeedModifier.original = nil
+    WalkspeedModifier.baseSpeed = nil
+    WalkspeedModifier.lastApplied = nil
 end
 
 WalkspeedModifier.bindHumanoid = function(character)
@@ -5730,29 +5761,23 @@ WalkspeedModifier.bindHumanoid = function(character)
     local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
     if not humanoid then return end
     WalkspeedModifier.humanoid = humanoid
-    WalkspeedModifier.original = humanoid.WalkSpeed
-    WalkspeedModifier.updateConn = RunService.Heartbeat:Connect(function()
-        if not WalkspeedModifier.on or not humanoid.Parent then return end
-        local baseSpeed = WalkspeedModifier.original or 16
-        local targetSpeed = math.clamp(tonumber(WalkspeedModifier.value) or 32, 1, 200)
-        -- Use actual movement-key input, not MoveDirection (which can remain nonzero
-        -- from game-side movement/physics after the player releases the controls).
-        local movingInput = false
-        if not UIS:GetFocusedTextBox() then
-            movingInput = UIS:IsKeyDown(Enum.KeyCode.W)
-                or UIS:IsKeyDown(Enum.KeyCode.A)
-                or UIS:IsKeyDown(Enum.KeyCode.S)
-                or UIS:IsKeyDown(Enum.KeyCode.D)
-                or UIS:IsKeyDown(Enum.KeyCode.Up)
-                or UIS:IsKeyDown(Enum.KeyCode.Down)
-                or UIS:IsKeyDown(Enum.KeyCode.Left)
-                or UIS:IsKeyDown(Enum.KeyCode.Right)
+    WalkspeedModifier.baseSpeed = humanoid.WalkSpeed
+    WalkspeedModifier.lastApplied = humanoid.WalkSpeed
+
+    -- Detect game-side speed changes (sprint, trot, crouch, buffs) and treat
+    -- the new unmodified value as the base before applying our multiplier.
+    WalkspeedModifier.speedConn = humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
+        local currentSpeed = humanoid.WalkSpeed
+        if WalkspeedModifier.lastApplied ~= nil
+            and math.abs(currentSpeed - WalkspeedModifier.lastApplied) <= 0.01 then
+            return
         end
-        local desiredSpeed = movingInput and targetSpeed or baseSpeed
-        if math.abs(humanoid.WalkSpeed - desiredSpeed) > 0.01 then
-            humanoid.WalkSpeed = desiredSpeed
-        end
+        WalkspeedModifier.baseSpeed = currentSpeed
+        WalkspeedModifier.lastApplied = currentSpeed
+        applyWalkspeed()
     end)
+
+    WalkspeedModifier.updateConn = RunService.Heartbeat:Connect(applyWalkspeed)
 end
 
 WalkspeedModifier.setEnabled = function(enabled)
@@ -5777,12 +5802,13 @@ MovementTab:Toggle({
 })
 
 MovementTab:Slider({
-    Title = "Walkspeed",
+    Title = "Walkspeed Multiplier",
     Step = 1,
-    Value = { Min = 1, Max = 200, Default = WalkspeedModifier.value },
+    Value = { Min = 1, Max = 6, Default = WalkspeedModifier.value },
     Flag = "WalkspeedValue",
     Callback = function(value)
-        WalkspeedModifier.value = math.clamp(tonumber(value) or 32, 1, 200)
+        WalkspeedModifier.value = math.clamp(tonumber(value) or 2, 1, 6)
+        applyWalkspeed()
     end,
 })
 
