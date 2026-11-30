@@ -5735,8 +5735,20 @@ WalkspeedModifier.bindHumanoid = function(character)
         if not WalkspeedModifier.on or not humanoid.Parent then return end
         local baseSpeed = WalkspeedModifier.original or 16
         local targetSpeed = math.clamp(tonumber(WalkspeedModifier.value) or 32, 1, 200)
-        -- Only boost while the player is actively moving; restore the game's speed when idle.
-        local desiredSpeed = humanoid.MoveDirection.Magnitude > 0.05 and targetSpeed or baseSpeed
+        -- Use actual movement-key input, not MoveDirection (which can remain nonzero
+        -- from game-side movement/physics after the player releases the controls).
+        local movingInput = false
+        if not UIS:GetFocusedTextBox() then
+            movingInput = UIS:IsKeyDown(Enum.KeyCode.W)
+                or UIS:IsKeyDown(Enum.KeyCode.A)
+                or UIS:IsKeyDown(Enum.KeyCode.S)
+                or UIS:IsKeyDown(Enum.KeyCode.D)
+                or UIS:IsKeyDown(Enum.KeyCode.Up)
+                or UIS:IsKeyDown(Enum.KeyCode.Down)
+                or UIS:IsKeyDown(Enum.KeyCode.Left)
+                or UIS:IsKeyDown(Enum.KeyCode.Right)
+        end
+        local desiredSpeed = movingInput and targetSpeed or baseSpeed
         if math.abs(humanoid.WalkSpeed - desiredSpeed) > 0.01 then
             humanoid.WalkSpeed = desiredSpeed
         end
