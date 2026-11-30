@@ -1858,7 +1858,11 @@ local function foodCarcassLoop(force, info)
 
         if playerTarget and (not targetDistance or playerTarget.distance < targetDistance) then
             setStatus("nearer player found, hunting for food")
+            State.Searching = false
+            refreshNoclip()
             local wasDefeated = AutoTravelPlayers.hunt(playerTarget, active)
+            State.Searching = true
+            refreshNoclip()
             if wasDefeated then
                 skippedPlayers = {}
                 task.wait(0.8)
@@ -5124,6 +5128,7 @@ AutoTravelPlayers = (function()
         while active() and feature.on and LocalPlayer.Character == character
             and character:GetAttribute("AnimalName") == animalName
             and getLocalDiet() == "Carnivore" do
+            if target.player.Character ~= target.character then return true end
             local targetCharacter = target.player.Character
             local targetHumanoid = targetCharacter and targetCharacter:FindFirstChildOfClass("Humanoid")
             local targetRoot = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
