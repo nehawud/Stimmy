@@ -5709,32 +5709,38 @@ local function setFlyEnabled(enabled)
     end
 end
 
-local WalkspeedModifier = { on = false, value = 32, humanoid = nil, walkConn = nil, charConn = nil }
+local WalkspeedModifier = { on = false, value = 32, humanoid = nil, original = nil, updateConn = nil, charConn = nil }
 
-local function disconnectWalkspeedHumanoid()
-    if WalkspeedModifier.walkConn then
-        WalkspeedModifier.walkConn:Disconnect()
-        WalkspeedModifier.walkConn = nil
+local function disconnectWalkspeedHumanoid(restore)
+    if WalkspeedModifier.updateConn then
+        WalkspeedModifier.updateConn:Disconnect()
+        WalkspeedModifier.updateConn = nil
+    end
+    local humanoid = WalkspeedModifier.humanoid
+    if restore and humanoid and humanoid.Parent and WalkspeedModifier.original then
+        pcall(function() humanoid.WalkSpeed = WalkspeedModifier.original end)
     end
     WalkspeedModifier.humanoid = nil
+    WalkspeedModifier.original = nil
 end
 
 WalkspeedModifier.bindHumanoid = function(character)
     if not WalkspeedModifier.on then return end
-    disconnectWalkspeedHumanoid()
+    disconnectWalkspeedHumanoid(false)
     local humanoid = character and character:FindFirstChildWhichIsA("Humanoid")
     if not humanoid then return end
     WalkspeedModifier.humanoid = humanoid
-    local function apply()
-        if WalkspeedModifier.on and humanoid.Parent then
-            local targetSpeed = math.clamp(tonumber(WalkspeedModifier.value) or 32, 1, 200)
-            if math.abs(humanoid.WalkSpeed - targetSpeed) > 0.01 then
-                humanoid.WalkSpeed = targetSpeed
-            end
+    WalkspeedModifier.original = humanoid.WalkSpeed
+    WalkspeedModifier.updateConn = RunService.Heartbeat:Connect(function()
+        if not WalkspeedModifier.on or not humanoid.Parent then return end
+        local baseSpeed = WalkspeedModifier.original or 16
+        local targetSpeed = math.clamp(tonumber(WalkspeedModifier.value) or 32, 1, 200)
+        -- Only boost while the player is actively moving; restore the game's speed when idle.
+        local desiredSpeed = humanoid.MoveDirection.Magnitude > 0.05 and targetSpeed or baseSpeed
+        if math.abs(humanoid.WalkSpeed - desiredSpeed) > 0.01 then
+            humanoid.WalkSpeed = desiredSpeed
         end
-    end
-    apply()
-    WalkspeedModifier.walkConn = humanoid:GetPropertyChangedSignal("WalkSpeed"):Connect(apply)
+    end)
 end
 
 WalkspeedModifier.setEnabled = function(enabled)
@@ -5742,7 +5748,7 @@ WalkspeedModifier.setEnabled = function(enabled)
         WalkspeedModifier.charConn:Disconnect()
         WalkspeedModifier.charConn = nil
     end
-    disconnectWalkspeedHumanoid()
+    disconnectWalkspeedHumanoid(true)
     WalkspeedModifier.on = enabled == true
     if not WalkspeedModifier.on then return end
     WalkspeedModifier.charConn = LocalPlayer.CharacterAdded:Connect(function(character)
@@ -5765,11 +5771,6 @@ MovementTab:Slider({
     Flag = "WalkspeedValue",
     Callback = function(value)
         WalkspeedModifier.value = math.clamp(tonumber(value) or 32, 1, 200)
-        if WalkspeedModifier.on and WalkspeedModifier.humanoid then
-            pcall(function()
-                WalkspeedModifier.humanoid.WalkSpeed = WalkspeedModifier.value
-            end)
-        end
     end,
 })
 
