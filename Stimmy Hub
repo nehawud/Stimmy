@@ -1879,7 +1879,7 @@ local function foodCarcassLoop(force, info)
             if playerTarget and skippedPlayers[playerTarget.player] then playerTarget = nil end
         end
 
-        if playerTarget and (not targetDistance or playerTarget.distance < targetDistance) then
+        if playerTarget and not priorityCarcass and (not targetDistance or playerTarget.distance < targetDistance) then
             setStatus("nearer player found, hunting for food")
             State.Searching = false
             refreshNoclip()
