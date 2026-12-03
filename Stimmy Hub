@@ -6666,7 +6666,6 @@ end)()
     local LocationDropdown = TravelTab:Dropdown({
         Title = "Choose a Location",
         Values = LocationNames,
-        Value = selectedLocation,
         Multi = false,
         SearchBarEnabled = false,
         Callback = function(value)
