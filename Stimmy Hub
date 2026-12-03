@@ -6865,10 +6865,10 @@ end)()
 
 end -- Misc tab scope
 
+local toggleWindow
 ;(function() -- Isolate FPS and Stream Proof tab controls.
 
 -- ================= TAB: FPS =================
-local toggleWindow
 local FPSTab = Window:Tab({ Title = "FPS", Icon = "gauge" })
 hook(FPSTab)
 
