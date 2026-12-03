@@ -82,7 +82,7 @@ local State = {
     Busy = false, Cancel = false, InCycle = false,
     ReturnBack = true, NoclipMove = true, MovementNoclip = false, TravelNoclip = false,
     Searching = false, ReturnFood = false, GoingHome = false, CurrentKind = nil,
-    RespawnRecovering = false,
+    RespawnRecovering = false, UnderMapRecovering = false,
 }
 
 local Spots = { Water = {}, Food = {} }                 -- learned spots {pos = Vector3}
@@ -312,7 +312,7 @@ end)
 
 local function refreshNoclip()
     setNoclip(State.TravelNoclip or State.MovementNoclip or (State.NoclipMove and State.InCycle
-        and not State.Searching))
+        and not State.Searching and not State.UnderMapRecovering))
 end
 
 local holdConn
@@ -372,7 +372,7 @@ local function moveTo(targetPos, ignoreCancel, stopWhen, speed)
     local sampleStarted = tick()
     local sawUnstableMovement = false
     while alive do
-        if State.Cancel and not ignoreCancel then return false end
+        if State.UnderMapRecovering or (State.Cancel and not ignoreCancel) then return false end
         if stopWhen and stopWhen() then return true end
         root = getRoot()
         if not root then return false end
@@ -1988,7 +1988,7 @@ local function runCycle(kind, force)
     if kind == "Food" and isFlamingo() then return end
     -- Never consume a refill cycle while the player is between characters or
     -- before the new animal has finished loading. The scheduler will retry.
-    if State.Busy or State.GoingHome or State.RespawnRecovering or not getRoot() then return end
+    if State.Busy or State.GoingHome or State.RespawnRecovering or State.UnderMapRecovering or not getRoot() then return end
     local info = Kinds[kind]
     State.Busy, State.Cancel, State.InCycle = true, false, true
     State.CurrentKind = kind
@@ -2048,7 +2048,8 @@ local function runCycle(kind, force)
         local promptLost = nil
 
         local function active()
-            return alive and not State.Cancel and (force or State[info.flag]) and getRoot() ~= nil
+            return alive and not State.Cancel and not State.UnderMapRecovering
+                and (force or State[info.flag]) and getRoot() ~= nil
         end
 
         -- drop the current source and remember it was bad
@@ -2227,10 +2228,54 @@ local function releaseWater()
     setStatus("idle")
 end
 
+-- Shared under-map recovery for Auto Eat and Auto Drink.
+-- Stop all farm positioning/holding and let the game's own rescue teleport run.
+local function startAutoFarmRecoveryWatcher()
+    task.spawn(function()
+        local safeSince = nil
+        while alive do
+            task.wait(0.2)
+            if not State.RespawnRecovering then
+                local root = getRoot()
+                local destroyHeight = -500
+                pcall(function()
+                    destroyHeight = workspace.FallenPartsDestroyHeight
+                end)
+                local recoveryLine = destroyHeight + 100
+
+                if root and root.Position.Y <= recoveryLine then
+                    safeSince = nil
+                    if not State.UnderMapRecovering then
+                        State.UnderMapRecovering = true
+                        State.Cancel = true
+                        stopHold()
+                        refreshNoclip()
+                        setStatus("under map, waiting for game recovery")
+                    end
+                elseif State.UnderMapRecovering and root
+                    and root.Position.Y > recoveryLine + 150 then
+                    safeSince = safeSince or tick()
+                    if tick() - safeSince >= 1.5 and not State.Busy then
+                        State.UnderMapRecovering = false
+                        State.Cancel = false
+                        safeSince = nil
+                        refreshNoclip()
+                        setStatus((State.Eating or State.Drinking) and "recovered, resuming refill" or "idle")
+                    end
+                elseif State.UnderMapRecovering then
+                    safeSince = nil
+                end
+            end
+        end
+    end)
+end
+
+startAutoFarmRecoveryWatcher()
+
 -- A refill can only start once the new animal AND its stat UI are ready.
 -- This is important on fresh joins and Auto Spawn: config toggles may load first.
 local function isAutoFarmReady()
-    if State.RespawnRecovering then return false end
+    if State.RespawnRecovering or State.UnderMapRecovering then return false end
     local character = LocalPlayer.Character
     if not character or not character.Parent then return false end
     local humanoid = character:FindFirstChildOfClass("Humanoid")
@@ -2248,7 +2293,8 @@ end
 -- relying on a one-time toggle callback to launch the first cycle.
 task.spawn(function()
     while alive and task.wait(0.5) do
-        if not State.RespawnRecovering and not State.Busy and not State.GoingHome
+        if not State.RespawnRecovering and not State.UnderMapRecovering
+            and not State.Busy and not State.GoingHome
             and (State.Eating or State.Drinking) and isAutoFarmReady() then
             local w, f = readStat("Water"), readStat("Food")
             local queue = {}
@@ -2302,6 +2348,7 @@ local autoFarmCharacterConn = LocalPlayer.CharacterAdded:Connect(function(charac
     if not alive then return end
     watchCurrentAnimal(character)
     State.RespawnRecovering = true
+    State.UnderMapRecovering = false
     State.Cancel = true
     stopHold()
 
