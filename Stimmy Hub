@@ -6245,6 +6245,26 @@ end)() -- End isolated Movement tab function
                 ["Simba Falls"] = { position = Vector3.new(-5179.98, 4.63, 215.12) },
             },
         },
+        [85094158141349] = {
+            LocationNames = {
+                "Rainfire Volcano", "SplitFang Canyon", "Home Tree",
+                "Shadowtail Creek", "Temple Ruins",
+            },
+            LocationAliases = {
+                ["Rainfire Volcano"] = { "rainfire volcano", "rainfire" },
+                ["SplitFang Canyon"] = { "splitfang canyon", "splitfang" },
+                ["Home Tree"] = { "home tree" },
+                ["Shadowtail Creek"] = { "shadowtail creek", "shadowtail" },
+                ["Temple Ruins"] = { "temple ruins", "temple" },
+            },
+            -- Preset coordinates supplied by the user from the in-game map.
+            ResolvedLocations = {
+                ["Rainfire Volcano"] = { position = Vector3.new(457.01, 62.30, -642.89) },
+                ["SplitFang Canyon"] = { position = Vector3.new(-1252.48, 97.10, -1031.57) },
+                ["Home Tree"] = { position = Vector3.new(1198.26, 22.63, -199.64) },
+                ["Shadowtail Creek"] = { position = Vector3.new(1034.95, 13.99, 574.50) },
+                ["Temple Ruins"] = { position = Vector3.new(2229.86, 57.45, 2046.04) },
+            },
     }
     local currentPlaceId = game.PlaceId
     local currentPlaceConfig = PlaceDestinationSets[currentPlaceId]
