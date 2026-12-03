@@ -2318,6 +2318,7 @@ end
 -- relying on a one-time toggle callback to launch the first cycle.
 task.spawn(function()
     while alive and task.wait(0.5) do
+        refreshFarmIdleLock()
         if not State.RespawnRecovering and not State.UnderMapRecovering
             and not State.Busy and not State.GoingHome
             and (State.Eating or State.Drinking) and isAutoFarmReady() then
