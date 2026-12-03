@@ -6273,143 +6273,16 @@ end)() -- End isolated Movement tab function
     local LocationAliases = currentPlaceConfig and currentPlaceConfig.LocationAliases or {}
     local resolvedLocations = currentPlaceConfig and currentPlaceConfig.ResolvedLocations or {}
     local selectedLocation = LocationNames[1]
-    local lastScanText = ""
-    local scanStatus = TravelTab:Paragraph({ Title = "Diagnostics: Preset map coordinates loaded. Scan for additional landmark details." })
     local locationStatus = TravelTab:Paragraph({
         Title = currentPlaceConfig
-            and ("Place ID: " .. tostring(currentPlaceId) .. " | Selected location: " .. tostring(selectedLocation) .. " | Preset coordinates loaded.")
+            and ("Place ID: " .. tostring(currentPlaceId) .. " | Selected location: " .. tostring(selectedLocation))
             or ("Place ID: " .. tostring(currentPlaceId) .. " | No destinations configured for this place yet."),
     })
-
-    ;(function() -- Isolate coordinate formatting and clipboard diagnostics.
-    local function vectorText(pos)
-        return string.format("%.2f, %.2f, %.2f", pos.X, pos.Y, pos.Z)
-    end
-
-    local function copyTravelText(value, label)
-        if type(setclipboard) == "function" then
-            local ok = pcall(function() setclipboard(value) end)
-            if ok then notify(label, "Copied to clipboard."); return end
-        end
-        notify("Clipboard unavailable", "Your executor does not support setclipboard.")
-    end
-
-    TravelTab:Section({ Title = "Diagnostics" })
-    TravelTab:Button({
-        Title = "Copy Current Place ID",
-        Callback = function()
-            copyTravelText("Place ID: " .. tostring(game.PlaceId), "Place ID copied")
-        end,
-    })
-    TravelTab:Button({
-        Title = "Copy My Coordinates",
-        Callback = function()
-            local root = getRoot()
-            if not root then notify("Coordinates", "Your character is not ready."); return end
-            copyTravelText("Player position: " .. vectorText(root.Position), "Coordinates copied")
-        end,
-    })
-    TravelTab:Button({
-        Title = "Scan Map Locations",
-        Callback = function()
-            local root = getRoot()
-            if not root then notify("Diagnostics", "Your character is not ready."); return end
-            local origin = root.Position
-            local foundByName, nearby, seen = {}, {}, {}
-            local ok, err = pcall(function()
-                for _, instance in ipairs(workspace:GetDescendants()) do
-                    local pos
-                    if instance:IsA("BasePart") then
-                        pos = instance.Position
-                        local distance = (pos - origin).Magnitude
-                        if distance <= 500 and #nearby < 350 then
-                            local path = instance:GetFullName()
-                            if not seen[path] then
-                                seen[path] = true
-                                nearby[#nearby + 1] = { name = instance.Name, path = path, position = pos, distance = distance }
-                            end
-                        end
-                    elseif instance:IsA("Model") then
-                        local good, pivot = pcall(function() return instance:GetPivot() end)
-                        if good then pos = pivot.Position end
-                    end
-                    if pos then
-                        local lower = string.lower(instance.Name)
-                        for name, aliases in pairs(LocationAliases) do
-                            for _, alias in ipairs(aliases) do
-                                if string.find(lower, alias, 1, true) then
-                                    local distance = (pos - origin).Magnitude
-                                    if not foundByName[name] or distance < foundByName[name].distance then
-                                        foundByName[name] = { position = pos, distance = distance, path = instance:GetFullName() }
-                                    end
-                                end
-                            end
-                        end
-                    end
-                end
-            end)
-            if not ok then notify("Diagnostics error", tostring(err)); return end
-            -- Keep the user's supplied preset coordinates authoritative; scan matches are diagnostic only.
-            table.sort(nearby, function(a, b) return a.distance < b.distance end)
-            local lines = {
-                "STIMMY TRAVEL DIAGNOSTICS",
-                "Place ID: " .. tostring(currentPlaceId),
-                "Player position: " .. vectorText(origin),
-                "LANDMARK MATCHES:",
-            }
-            local matched = 0
-            for _, name in ipairs(LocationNames) do
-                local data = foundByName[name]
-                if data then
-                    matched += 1
-                    lines[#lines + 1] = string.format("%s | %s | %.1f studs | %s", name, vectorText(data.position), data.distance, data.path)
-                else
-                    lines[#lines + 1] = name .. " | NOT FOUND BY NAME"
-                end
-            end
-            lines[#lines + 1] = "NEARBY PARTS:"
-            for i = 1, math.min(#nearby, 100) do
-                local item = nearby[i]
-                lines[#lines + 1] = string.format("%s | %s | %.1f studs | %s", item.name, vectorText(item.position), item.distance, item.path)
-            end
-            lastScanText = table.concat(lines, "\n")
-            pcall(function() scanStatus:SetTitle("Diagnostics: Scan complete | " .. matched .. "/" .. #LocationNames .. " landmarks matched. Press Copy Scan Results.") end)
-            local selected = resolvedLocations[selectedLocation]
-            pcall(function()
-                if selectedLocation then
-                    locationStatus:SetTitle("Place ID: " .. tostring(currentPlaceId) .. " | Selected location: " .. selectedLocation .. (selected and (" | " .. vectorText(selected.position)) or " | Not found yet."))
-                else
-                    locationStatus:SetTitle("Place ID: " .. tostring(currentPlaceId) .. " | No destinations configured for this place yet.")
-                end
-            end)
-            notify("Diagnostics complete", matched .. "/" .. #LocationNames .. " landmarks matched.")
-        end,
-    })
-    TravelTab:Button({
-        Title = "Copy Scan Results",
-        Callback = function()
-            if lastScanText == "" then notify("No scan results", "Run Scan Map Locations first."); return end
-            copyTravelText(lastScanText, "Scan results copied")
-        end,
-    })
-
-    end)()
 
     ;(function() -- Isolate destination selection UI and its callbacks.
     local function vectorText(pos)
         return string.format("%.2f, %.2f, %.2f", pos.X, pos.Y, pos.Z)
     end
-    TravelTab:Section({ Title = "Travel Controls" })
-    TravelTab:Slider({
-        Title = "Travel Tween Speed",
-        Step = 1,
-        Value = { Min = 1, Max = 30, Default = 15 },
-        Flag = "TravelTweenSpeed",
-        Callback = function(value)
-            Config.TweenSpeed = math.clamp(tonumber(value) or 15, 1, 30)
-        end,
-    })
-
     TravelTab:Section({ Title = "Destinations" })
     local LocationDropdown = TravelTab:Dropdown({
         Title = "Choose a Location",
@@ -6421,10 +6294,21 @@ end)() -- End isolated Movement tab function
             if type(chosen) == "string" and LocationAliases[chosen] then
                 selectedLocation = chosen
                 local found = resolvedLocations[chosen]
-                pcall(function() locationStatus:SetTitle("Place ID: " .. tostring(currentPlaceId) .. " | Selected location: " .. chosen .. (found and (" | " .. vectorText(found.position)) or " | Scan diagnostics to find coordinates.")) end)
+                pcall(function() locationStatus:SetTitle("Place ID: " .. tostring(currentPlaceId) .. " | Selected location: " .. chosen .. (found and (" | " .. vectorText(found.position)) or " | Coordinates unavailable.")) end)
             end
         end,
     })
+    TravelTab:Section({ Title = "Travel Controls" })
+    TravelTab:Slider({
+        Title = "Travel Tween Speed",
+        Step = 1,
+        Value = { Min = 1, Max = 30, Default = 15 },
+        Flag = "TravelTweenSpeed",
+        Callback = function(value)
+            Config.TweenSpeed = math.clamp(tonumber(value) or 15, 1, 30)
+        end,
+    })
+
     end)()
 
     ;(function() -- Isolate travel movement, noclip, and stop callbacks.
