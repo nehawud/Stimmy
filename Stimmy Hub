@@ -370,8 +370,6 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
         and (targetPos - root.Position).Unit or Vector3.zero
     local commandedDistance = 0
     local sampleStarted = tick()
-    local lastProgressPosition = root.Position
-    local lastProgressAt = tick()
     local sawUnstableMovement = false
     while alive do
         if State.UnderMapRecovering or (State.Cancel and not ignoreCancel) then return false end
@@ -393,13 +391,6 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
         local step = math.min(dist, spd * dt)
         root.CFrame = root.CFrame + delta.Unit * step
         root.AssemblyLinearVelocity = Vector3.zero
-
-        if (root.Position - lastProgressPosition).Magnitude >= 0.75 then
-            lastProgressPosition = root.Position
-            lastProgressAt = tick()
-        elseif tick() - lastProgressAt >= 2 then
-            return false
-        end
 
         if autoTune then
             commandedDistance += step
@@ -686,32 +677,13 @@ end
 -- there (for example, the character gets pinned into terrain), try one direct
 -- reposition to the already-selected ground point instead of tree detection.
 local function moveToShore(targetPos, ignoreCancel)
-    local arrived = moveTo(targetPos, ignoreCancel, function()
+    return moveTo(targetPos, ignoreCancel, function()
         local currentRoot = getRoot()
         if not currentRoot then return false end
         local offset = currentRoot.Position - targetPos
         local horizontal = Vector3.new(offset.X, 0, offset.Z).Magnitude
         return horizontal < 1.25 and math.abs(offset.Y) < 3.5
     end)
-    if arrived or State.Cancel or State.UnderMapRecovering or not alive then
-        return arrived
-    end
-
-    local stuckRoot = getRoot()
-    if not stuckRoot then return false end
-    if (stuckRoot.Position - targetPos).Magnitude < 5 then
-        return true
-    end
-
-    setStatus("movement stalled - attempting reposition")
-    local rotation = stuckRoot.CFrame - stuckRoot.CFrame.Position
-    stuckRoot.CFrame = CFrame.new(targetPos) * rotation
-    stuckRoot.AssemblyLinearVelocity = Vector3.zero
-    stuckRoot.AssemblyAngularVelocity = Vector3.zero
-    task.wait(0.25)
-
-    local recoveredRoot = getRoot()
-    return recoveredRoot ~= nil and (recoveredRoot.Position - targetPos).Magnitude <= 8
 end
 
 -- lazy expanding-ring search: nearest spots first, then further out
