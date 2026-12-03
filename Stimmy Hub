@@ -7402,6 +7402,203 @@ env.stimmyScope22 = nil
 end
 stimmySettingsTabScope()
 
+
+-- ================= FARM DIAGNOSTICS (isolated; does not change farm behavior) =================
+env.stimmyFarmDiagnosticsScope = function()
+    local DiagnosticsTab = Window:Tab({ Title = "Farm Diagnostics", Icon = "activity" })
+    hook(DiagnosticsTab)
+
+    local maxEntries = 500
+    local diagState = env.StimmyFarmDiagnosticsState
+    if type(diagState) ~= "table" then
+        diagState = { active = false, entries = {}, hookStatus = "not installed" }
+        env.StimmyFarmDiagnosticsState = diagState
+    end
+    diagState.active = false
+    diagState.entries = {}
+    diagState.startedAt = nil
+
+    local function safeText(value)
+        local ok, result = pcall(tostring, value)
+        return ok and result or "<unprintable>"
+    end
+
+    local function describe(value, depth)
+        local kind = typeof(value)
+        if kind == "Instance" then
+            local ok, fullName = pcall(function() return value:GetFullName() end)
+            return ok and fullName or safeText(value)
+        end
+        if kind == "Vector3" or kind == "CFrame" or kind == "Vector2" then
+            return safeText(value)
+        end
+        if type(value) == "string" then
+            return string.format("%q", value)
+        end
+        if type(value) == "table" then
+            if depth >= 2 then return "{...}" end
+            local parts, count = {}, 0
+            for key, item in pairs(value) do
+                count = count + 1
+                if count > 8 then
+                    parts[#parts + 1] = "..."
+                    break
+                end
+                parts[#parts + 1] = "[" .. safeText(key) .. "]=" .. describe(item, depth + 1)
+            end
+            return "{" .. table.concat(parts, ", ") .. "}"
+        end
+        return safeText(value)
+    end
+
+    diagState.add = function(message)
+        if not diagState.active then return end
+        local stamp = os.date("%H:%M:%S")
+        local entry = "[" .. stamp .. "] " .. safeText(message)
+        local entries = diagState.entries
+        entries[#entries + 1] = entry
+        if #entries > maxEntries then
+            table.remove(entries, 1)
+        end
+    end
+
+    if not env.StimmyFarmDiagHookInstalled then
+        if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
+            local hookOk, previous = pcall(function()
+                local hookClosure = function(target, ...)
+                    local method = getnamecallmethod()
+                    if method == "FireServer" or method == "InvokeServer" then
+                        local isRemote = false
+                        pcall(function()
+                            isRemote = target:IsA("RemoteEvent") or target:IsA("RemoteFunction")
+                        end)
+                        local activeState = env.StimmyFarmDiagnosticsState
+                        if isRemote and type(activeState) == "table" and activeState.active and activeState.add then
+                            local args = table.pack(...)
+                            local parts = {}
+                            for index = 1, math.min(args.n, 10) do
+                                parts[#parts + 1] = describe(args[index], 0)
+                            end
+                            activeState.add("REMOTE " .. method .. " " .. safeText(target:GetFullName())
+                                .. " args=(" .. table.concat(parts, ", ") .. ")")
+                        end
+                    end
+                    return previous(target, ...)
+                end
+                if type(newcclosure) == "function" then
+                    hookClosure = newcclosure(hookClosure)
+                end
+                return hookmetamethod(game, "__namecall", hookClosure)
+            end)
+            if hookOk and type(previous) == "function" then
+                env.StimmyFarmDiagHookInstalled = true
+                diagState.hookStatus = "remote hook active"
+            else
+                diagState.hookStatus = "remote hook failed"
+            end
+        else
+            diagState.hookStatus = "executor hook APIs unavailable"
+        end
+    else
+        diagState.hookStatus = "remote hook installed (reused)"
+    end
+
+    local captureConnection
+    local statusLabel = DiagnosticsTab:Paragraph({ Title = "Capture: stopped | " .. diagState.hookStatus })
+
+    local function refreshLabel()
+        local count = #diagState.entries
+        local status = diagState.active and "CAPTURING" or "stopped"
+        local hookText = diagState.hookStatus or "unknown"
+        pcall(function()
+            statusLabel:SetTitle("Capture: " .. status .. " | " .. count .. " events | " .. hookText)
+        end)
+        pcall(function()
+            statusLabel:Set("Capture: " .. status .. " | " .. count .. " events | " .. hookText)
+        end)
+    end
+
+    local function stopCapture()
+        diagState.active = false
+        if captureConnection then
+            captureConnection:Disconnect()
+            captureConnection = nil
+        end
+        refreshLabel()
+    end
+
+    DiagnosticsTab:Button({
+        Title = "Start Capture",
+        Callback = function()
+            stopCapture()
+            diagState.entries = {}
+            diagState.active = true
+            diagState.startedAt = tick()
+            diagState.add("=== CAPTURE STARTED ===")
+            captureConnection = RunService.Heartbeat:Connect(function()
+                if not diagState.active then return end
+                if tick() - (diagState.lastSample or 0) < 0.25 then return end
+                diagState.lastSample = tick()
+                local root = getRoot()
+                local position = root and safeText(root.Position) or "no character root"
+                local humanoid = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildWhichIsA("Humanoid")
+                local humanoidState = humanoid and safeText(humanoid:GetState()) or "no humanoid"
+                local promptOnNow, promptText = promptState()
+                diagState.add("STATE kind=" .. safeText(State.CurrentKind)
+                    .. " busy=" .. safeText(State.Busy)
+                    .. " searching=" .. safeText(State.Searching)
+                    .. " drinking=" .. safeText(State.Drinking)
+                    .. " eating=" .. safeText(State.Eating)
+                    .. " status=" .. safeText(Status)
+                    .. " water=" .. safeText(readStat("Water"))
+                    .. " food=" .. safeText(readStat("Food"))
+                    .. " prompt=" .. safeText(promptOnNow)
+                    .. " promptText=" .. safeText(promptText)
+                    .. " humanoid=" .. humanoidState
+                    .. " position=" .. position)
+            end)
+            refreshLabel()
+        end,
+    })
+
+    DiagnosticsTab:Button({
+        Title = "Stop Capture",
+        Callback = function()
+            if diagState.active then diagState.add("=== CAPTURE STOPPED ===") end
+            stopCapture()
+        end,
+    })
+
+    DiagnosticsTab:Button({
+        Title = "Copy Log",
+        Callback = function()
+            local output = table.concat(diagState.entries, "\n")
+            if type(setclipboard) == "function" then
+                local ok = pcall(setclipboard, output)
+                notify(ok and "Copied" or "Copy failed", ok and (#diagState.entries .. " diagnostic entries") or "Clipboard API failed")
+            else
+                notify("Copy unavailable", "Your executor does not expose setclipboard")
+            end
+        end,
+    })
+
+    DiagnosticsTab:Button({
+        Title = "Clear Log",
+        Callback = function()
+            diagState.entries = {}
+            refreshLabel()
+        end,
+    })
+
+    DiagnosticsTab:Paragraph({
+        Title = "Captures outgoing RemoteEvent/RemoteFunction calls and sampled farm state while active. Maximum 500 entries.",
+    })
+
+    env.StimmyFarmDiagnosticsStop = stopCapture
+end
+env.stimmyFarmDiagnosticsScope()
+env.stimmyFarmDiagnosticsScope = nil
+
 -- open the first tab
 pcall(function() Window:SelectTab(1) end)
 
@@ -7453,4 +7650,6 @@ env.AnimalFarmStop = function()
     if noclipCharacterConn then noclipCharacterConn:Disconnect() end
     pcall(function() Window:Destroy() end)
     if env.StimmyAnimalDiagGui then pcall(function() env.StimmyAnimalDiagGui:Destroy() end); env.StimmyAnimalDiagGui = nil end
+    if env.StimmyFarmDiagnosticsStop then pcall(env.StimmyFarmDiagnosticsStop) end
+    if env.StimmyFarmDiagnosticsState then env.StimmyFarmDiagnosticsState.active = false end
 end
