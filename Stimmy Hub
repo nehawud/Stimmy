@@ -6756,6 +6756,9 @@ stimmyScope11()
 
 
 
+-- Keep the entire Misc tab, including its tab handle, inside its own
+-- function frame so the main chunk never allocates a MiscTab local.
+local function stimmyMiscTabScope()
 local MiscTab = Window:Tab({ Title = "Misc", Icon = "package" })
 hook(MiscTab)
 
@@ -6947,8 +6950,8 @@ MiscTab:Button({
 
 end
 stimmyScope12()
-
-end -- Misc tab scope
+end
+stimmyMiscTabScope()
 
 local toggleWindow
 local function stimmyScope13() -- Isolate FPS and Stream Proof tab controls.
