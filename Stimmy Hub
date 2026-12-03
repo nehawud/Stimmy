@@ -652,8 +652,18 @@ end
 
 local function findClearGroundStandPoint(basePos, standOff, maxRadius, requireGrass, sourcePos, maxSourceDistance)
     local function test(x, z)
-        local ground, material = groundInfo(x, z, basePos.Y)
-        if not ground or (requireGrass and material ~= Enum.Material.Grass) then return nil end
+        local ground, material
+        if requireGrass then
+            -- Grass targets must be verified against Terrain itself. A tree trunk,
+            -- plant part, or canopy must never count as the ground under a grass voxel.
+            local grassSurface = grassGround(x, z, basePos.Y)
+            if not grassSurface then return nil end
+            ground = grassSurface.Y
+            x, z = grassSurface.X, grassSurface.Z
+        else
+            ground, material = groundInfo(x, z, basePos.Y)
+            if not ground then return nil end
+        end
         local candidateGround = Vector3.new(x, ground, z)
         if sourcePos and maxSourceDistance then
             local flatDistance = Vector3.new(x - sourcePos.X, 0, z - sourcePos.Z).Magnitude
@@ -965,10 +975,14 @@ end
 -- confirms there really is grass terrain under (x, z) and returns the exact surface point
 local function grassGround(x, z, refY)
     local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { LocalPlayer.Character }
-    local res = workspace:Raycast(Vector3.new(x, refY + 20, z), Vector3.new(0, -40, 0), params)
-    if res and GrassMats[res.Material] then return res.Position end
+    -- Ignore every plant/tree BasePart: only the actual terrain surface can
+    -- validate a grass target, even when foliage is directly above it.
+    params.FilterType = Enum.RaycastFilterType.Include
+    params.FilterDescendantsInstances = { workspace.Terrain }
+    local res = workspace:Raycast(Vector3.new(x, refY + 30, z), Vector3.new(0, -60, 0), params)
+    if res and res.Instance == workspace.Terrain and GrassMats[res.Material] then
+        return res.Position
+    end
     return nil
 end
 
