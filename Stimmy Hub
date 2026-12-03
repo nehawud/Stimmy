@@ -1624,19 +1624,15 @@ local function waterShoreLoop(force, info)
     State.Searching = true -- noclip only while travelling, never while standing at the shore
     refreshNoclip()
 
-    -- Preserve the original character-size-aware grounded offset.
+    -- Use the rig's own ground clearance. A raycast at the starting point
+    -- can hit overhead tree geometry and produce a negative stand-off.
     local standOff = Config.HeightOffset
     do
         local r0 = getRoot()
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if r0 then
-            local g0 = groundY(r0.Position.X, r0.Position.Z, r0.Position.Y)
-            if hum and hum.FloorMaterial ~= Enum.Material.Air and g0 then
-                standOff = r0.Position.Y - g0
-            elseif hum then
-                standOff = hum.HipHeight + r0.Size.Y / 2
-            end
+        if r0 and hum then
+            standOff = hum.HipHeight + r0.Size.Y / 2
         end
     end
 
