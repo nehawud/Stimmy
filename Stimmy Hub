@@ -82,7 +82,7 @@ local State = {
     Busy = false, Cancel = false, InCycle = false,
     ReturnBack = true, NoclipMove = true, MovementNoclip = false, TravelNoclip = false,
     Searching = false, ReturnFood = false, GoingHome = false, CurrentKind = nil,
-    RespawnRecovering = false, UnderMapRecovering = false,
+    RespawnRecovering = false, UnderMapRecovering = false, WaterTravelNoclip = false,
 }
 
 local Spots = { Water = {}, Food = {} }                 -- learned spots {pos = Vector3}
@@ -321,7 +321,7 @@ local function setNoclip(on)
         bindNoclipCharacter(LocalPlayer.Character)
         if not noclipConn then
             noclipConn = RunService.Heartbeat:Connect(function()
-                if not noclipOn or tick() - lastNoclipCheck < 0.35 then return end
+                if not noclipOn or tick() - lastNoclipCheck < 0.05 then return end
                 lastNoclipCheck = tick()
                 local char = LocalPlayer.Character
                 if not char then return end
@@ -343,8 +343,8 @@ local noclipCharacterConn = LocalPlayer.CharacterAdded:Connect(function(char)
 end)
 
 local function refreshNoclip()
-    setNoclip(State.TravelNoclip or State.MovementNoclip or (State.NoclipMove and State.InCycle
-        and not State.Searching and not State.UnderMapRecovering))
+    setNoclip(State.TravelNoclip or State.MovementNoclip or State.WaterTravelNoclip
+        or (State.NoclipMove and State.InCycle and not State.Searching and not State.UnderMapRecovering))
 end
 
 local holdConn
@@ -1638,9 +1638,14 @@ local function waterShoreLoop(force, info)
             end
             local target = gp + Vector3.new(0, standOff, 0)
             setStatus(string.format("going to the shore (%.0f studs)", (target - r.Position).Magnitude))
+            -- Force collision bypass during the shoreline approach, even if the
+            -- optional farm-noclip setting is changed. Tree/canopy collisions can
+            -- otherwise push the character below the terrain while the root is tweened.
             State.Searching = false
+            State.WaterTravelNoclip = true
             refreshNoclip()
             local arrived = moveToShore(target)
+            State.WaterTravelNoclip = false
             State.Searching = true
             refreshNoclip()
             if State.Cancel or not alive then stopHold(); return "stopped" end
@@ -2213,6 +2218,7 @@ local function runCycle(kind, force)
     end)
 
     stopHold()
+    State.WaterTravelNoclip = false
     State.Busy, State.InCycle, State.Searching = false, false, false
     State.CurrentKind, State.Cancel = nil, false
     refreshNoclip()
