@@ -1146,7 +1146,7 @@ local function foodTerrainLoop(force, info)
                 and not grassGround(curGrassPoint.X, curGrassPoint.Z, curGrassPoint.Y + 8)
             local lost = promptLost and tick() - promptLost > 2
             if patchGone or lost or tick() - lastProgress > Config.StallTime then
-                if curKey then skip[curKey] = tick() + 60 end
+                if curKey then skip[curKey] = tick() + (patchGone and 900 or 60) end
                 stopHold()
                 atSpot, curKey, curGrassPoint, promptLost = false, nil, nil, nil
                 if patchGone then setStatus("grass depleted, finding another patch") end
@@ -5289,7 +5289,6 @@ hook(Tab)
 
 local WaterLabel  = Tab:Paragraph({ Title = "Water: ..." })
 local FoodLabel   = Tab:Paragraph({ Title = "Food: ..." })
-local StatusLabel = Tab:Paragraph({ Title = "Status: Idle" })
 
 local DrinkToggle, EatToggle
 
@@ -6092,7 +6091,6 @@ task.spawn(function()
             local w, f = readStat("Water"), readStat("Food")
             setLabel(WaterLabel, "Water: " .. (w and string.format("%.1f%%", w) or "can't read"))
             setLabel(FoodLabel, "Food: " .. (f and string.format("%.1f%%", f) or "can't read"))
-            setLabel(StatusLabel, "Status: " .. Status)
         end)
     end
 end)
