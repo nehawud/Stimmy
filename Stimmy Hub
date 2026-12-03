@@ -6957,7 +6957,7 @@ end
 env.StimmyMiscTabScope()
 env.StimmyMiscTabScope = nil
 
-local toggleWindow
+local env.StimmyToggleWindow
 local function stimmyScope13() -- Isolate FPS and Stream Proof tab controls.
 
 -- ================= TAB: FPS =================
@@ -7122,7 +7122,7 @@ local MenuTab = Window:Tab({ Title = "Menu", Icon = "menu" })
 hook(MenuTab)
 
 -- open / close the window using the minimize key
-toggleWindow = function()
+env.StimmyToggleWindow = function()
     local ok = pcall(function() Window:Toggle() end)
     if not ok then
         if WindowOpen then
@@ -7148,9 +7148,9 @@ local function stimmyScope15() -- Isolate Stream Proof state and callback into i
         end
         if enabled then
             StreamProofWasWindowOpen = WindowOpen
-            if WindowOpen then toggleWindow() end
+            if WindowOpen then env.StimmyToggleWindow() end
         else
-            if StreamProofWasWindowOpen and not WindowOpen then toggleWindow() end
+            if StreamProofWasWindowOpen and not WindowOpen then env.StimmyToggleWindow() end
             StreamProofWasWindowOpen = nil
         end
     end
@@ -7248,7 +7248,7 @@ env.StimmyKeyConn = UIS.InputBegan:Connect(function(input, gp)
         return
     end
     if gp then return end -- typing in a text box etc.
-    if input.KeyCode == MinKey then toggleWindow() end
+    if input.KeyCode == MinKey then env.StimmyToggleWindow() end
 end)
 end
 stimmyScope19()
