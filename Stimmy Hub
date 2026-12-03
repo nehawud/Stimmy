@@ -419,96 +419,7 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
     return false
 end
 
--- Route around solid obstacles before using the existing CFrame tween.
--- Pathfinding is only requested when a multi-height raycast finds a blocker,
--- so normal unobstructed farm movement keeps its existing behavior.
-local moveTo = (function()
-    local PathfindingService = game:GetService("PathfindingService")
-
-    local function segmentClear(fromPos, toPos, character)
-        local delta = toPos - fromPos
-        local distance = delta.Magnitude
-        if distance < 1 then return true end
-
-        local params = RaycastParams.new()
-        params.FilterType = Enum.RaycastFilterType.Exclude
-        params.FilterDescendantsInstances = { character }
-        params.IgnoreWater = true
-        params.RespectCanCollide = true
-
-        -- Check the lower body, torso, and upper body so wide trunks and
-        -- low branches are less likely to be missed.
-        local heights = { 0.5, 1.8, 3.2 }
-        for _, height in ipairs(heights) do
-            local origin = fromPos + Vector3.new(0, height, 0)
-            local result = workspace:Raycast(origin, delta, params)
-            -- Ignore a hit right at the destination (e.g. the food/water source).
-            if result and result.Distance < distance - 3 then
-                return false
-            end
-        end
-        return true
-    end
-
-    return function(targetPos, ignoreCancel, stopWhen, speed)
-        local root = getRoot()
-        local character = LocalPlayer.Character
-        if not root or not character then return false end
-
-        if segmentClear(root.Position, targetPos, character) then
-            return moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
-        end
-
-        -- Use the animal's approximate body dimensions so larger creatures
-        -- request wider clearance around tree trunks.
-        local extents = Vector3.new(4, 6, 4)
-        pcall(function()
-            extents = character:GetExtentsSize()
-        end)
-        local radius = math.clamp(math.max(extents.X, extents.Z) * 0.5, 2, 8)
-        local height = math.clamp(extents.Y, 4, 12)
-
-        local path
-        local ok = pcall(function()
-            path = PathfindingService:CreatePath({
-                AgentRadius = math.ceil(radius),
-                AgentHeight = math.ceil(height),
-                AgentCanJump = false,
-                AgentCanClimb = false,
-                WaypointSpacing = 5,
-            })
-            path:ComputeAsync(root.Position, targetPos)
-        end)
-
-        if not ok or not path or path.Status ~= Enum.PathStatus.Success then
-            return false
-        end
-
-        local waypoints = path:GetWaypoints()
-        if not waypoints or #waypoints < 2 then return false end
-
-        local previous = root.Position
-        for index = 2, #waypoints do
-            if not alive or State.UnderMapRecovering or (State.Cancel and not ignoreCancel) then
-                return false
-            end
-            if stopWhen and stopWhen() then return true end
-
-            local waypoint = waypoints[index]
-            local nextPosition = waypoint.Position
-            if not segmentClear(previous, nextPosition, character) then
-                -- Do not force the animal through a tree if the generated
-                -- route is still obstructed; let the caller retry another source.
-                return false
-            end
-            if not moveToDirect(nextPosition, ignoreCancel, stopWhen, speed) then
-                return false
-            end
-            previous = nextPosition
-        end
-        return true
-    end
-end)()
+local moveTo = moveToDirect
 
 -- remembers where you stood on the ground before a water farm took you to the water,
 -- so turning Auto Drink off can put you back above ground
@@ -732,91 +643,6 @@ local function groundY(x, z, refY)
     return y
 end
 
--- Tree destination exclusion zones. Discover tree models dynamically under
--- MapAssets so this works across maps/folders as their assets stream in.
-local TreeZoneCache = {}
-local TreeZoneCacheAt = 0
-local TREE_ZONE_REFRESH = 8
-local TREE_ZONE_PADDING = 6
-
-local function refreshTreeZoneCache()
-    if tick() - TreeZoneCacheAt < TREE_ZONE_REFRESH then return end
-    TreeZoneCacheAt = tick()
-    local found = {}
-    local mapAssets = workspace:FindFirstChild("MapAssets")
-    if not mapAssets then
-        TreeZoneCache = found
-        return
-    end
-
-    local function addTree(inst)
-        if not (inst:IsA("Model") or inst:IsA("BasePart")) then return end
-        local hasTreeName = inst.Name:lower():find("tree", 1, true) ~= nil
-        local parent = inst.Parent
-        local containingModel
-        while parent and parent ~= mapAssets do
-            if parent:IsA("Model") and not containingModel then
-                containingModel = parent
-            end
-            if parent.Name:lower():find("tree", 1, true) then
-                hasTreeName = true
-                -- A named tree model already represents its complete geometry.
-                if parent:IsA("Model") or parent:IsA("BasePart") then return end
-            end
-            parent = parent.Parent
-        end
-        if not hasTreeName then return end
-        -- When a tree folder contains unnamed mesh parts, prefer their model
-        -- container so its complete bounding box is used only once.
-        if inst:IsA("BasePart") and containingModel then return end
-
-        local ok, cf, size = pcall(function()
-            if inst:IsA("Model") then
-                return inst:GetBoundingBox()
-            end
-            return inst.CFrame, inst.Size
-        end)
-        if ok and cf and size then
-            found[#found + 1] = { cf = cf, size = size, name = inst.Name }
-        end
-    end
-
-    for _, inst in ipairs(mapAssets:GetDescendants()) do
-        addTree(inst)
-    end
-    TreeZoneCache = found
-end
-
-local function isInsideTreeDangerZone(pos)
-    refreshTreeZoneCache()
-    for _, zone in ipairs(TreeZoneCache) do
-        local localPos = zone.cf:PointToObjectSpace(pos)
-        local half = zone.size * 0.5
-        if math.abs(localPos.X) <= half.X + TREE_ZONE_PADDING
-            and math.abs(localPos.Z) <= half.Z + TREE_ZONE_PADDING then
-            return true
-        end
-    end
-    return false
-end
-
--- Avoid choosing refill positions directly beneath solid tree canopies or
--- other low overhead geometry. This prevents the character being held under
--- a canopy and then carried into the ground on the next tween.
-local function hasLowOverhead(pos, standOff)
-    local character = LocalPlayer.Character
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { character }
-    params.IgnoreWater = true
-    params.RespectCanCollide = true
-
-    local clearance = math.clamp((standOff or Config.HeightOffset) + 5, 9, 18)
-    local origin = pos + Vector3.new(0, 1.5, 0)
-    local hit = workspace:Raycast(origin, Vector3.new(0, clearance, 0), params)
-    return hit ~= nil
-end
-
 local function findClearGroundStandPoint(basePos, standOff, maxRadius, requireGrass, sourcePos, maxSourceDistance)
     local function test(x, z)
         local ground, material = groundInfo(x, z, basePos.Y)
@@ -827,8 +653,6 @@ local function findClearGroundStandPoint(basePos, standOff, maxRadius, requireGr
             if flatDistance > maxSourceDistance then return nil end
         end
         local standPosition = candidateGround + Vector3.new(0, standOff, 0)
-        if isInsideTreeDangerZone(candidateGround) then return nil end
-        if hasLowOverhead(standPosition, standOff) then return nil end
         return standPosition
     end
 
@@ -849,17 +673,36 @@ local function findClearGroundStandPoint(basePos, standOff, maxRadius, requireGr
     return nil
 end
 
--- Shoreline movement only checks arrival at the selected target.
--- Do not infer underground state from a generic ground ray: tree canopies,
--- elevated map pieces, and uneven terrain can all produce false positives.
+-- Move directly toward the selected point. If the tween fails to make it
+-- there (for example, the character gets pinned into terrain), try one direct
+-- reposition to the already-selected ground point instead of tree detection.
 local function moveToShore(targetPos, ignoreCancel)
-    return moveTo(targetPos, ignoreCancel, function()
+    local arrived = moveTo(targetPos, ignoreCancel, function()
         local currentRoot = getRoot()
         if not currentRoot then return false end
         local offset = currentRoot.Position - targetPos
         local horizontal = Vector3.new(offset.X, 0, offset.Z).Magnitude
         return horizontal < 1.25 and math.abs(offset.Y) < 3.5
     end)
+    if arrived or State.Cancel or State.UnderMapRecovering or not alive then
+        return arrived
+    end
+
+    local stuckRoot = getRoot()
+    if not stuckRoot then return false end
+    if (stuckRoot.Position - targetPos).Magnitude < 5 then
+        return true
+    end
+
+    setStatus("movement stalled - attempting reposition")
+    local rotation = stuckRoot.CFrame - stuckRoot.CFrame.Position
+    stuckRoot.CFrame = CFrame.new(targetPos) * rotation
+    stuckRoot.AssemblyLinearVelocity = Vector3.zero
+    stuckRoot.AssemblyAngularVelocity = Vector3.zero
+    task.wait(0.25)
+
+    local recoveredRoot = getRoot()
+    return recoveredRoot ~= nil and (recoveredRoot.Position - targetPos).Magnitude <= 8
 end
 
 -- lazy expanding-ring search: nearest spots first, then further out
@@ -1188,8 +1031,7 @@ local function foodTerrainLoop(force, info)
     do
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hum and GrassMats[hum.FloorMaterial] and promptOn("Food", true)
-            and not isInsideTreeDangerZone(root.Position) then
+        if hum and GrassMats[hum.FloorMaterial] and promptOn("Food", true) then
             startHold(root.Position)
             atSpot = true
             best, lastProgress = readStat("Food") or 0, tick()
@@ -1653,69 +1495,6 @@ local function findShoreTarget(from, skip)
     return nil, "no usable water shoreline found"
 end
 
--- Detect tree trunks, branches, leaves, and foliage around a shoreline stand point.
-local function isTreePart(part)
-    local node = part
-    for _ = 1, 6 do
-        if not node then break end
-        local name = node.Name:lower()
-        if name:find("tree", 1, true) or name:find("trunk", 1, true)
-            or name:find("branch", 1, true) or name:find("foliage", 1, true)
-            or name:find("canopy", 1, true) or name:find("leaves", 1, true)
-            or name:find("leaf", 1, true) or name:find("oak", 1, true)
-            or name:find("pine", 1, true) then
-            return true
-        end
-        node = node.Parent
-    end
-    return false
-end
-
-local function hasTreeNearShore(pos)
-    local params = OverlapParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { LocalPlayer.Character }
-    params.MaxParts = 100
-    for _, part in ipairs(workspace:GetPartBoundsInRadius(pos, 9, params)) do
-        if isTreePart(part) then return true end
-    end
-
-    local rayParams = RaycastParams.new()
-    rayParams.FilterType = Enum.RaycastFilterType.Exclude
-    rayParams.FilterDescendantsInstances = { LocalPlayer.Character }
-    local overhead = workspace:Raycast(pos, Vector3.new(0, 18, 0), rayParams)
-    return overhead ~= nil and isTreePart(overhead.Instance)
-end
-
--- Find nearby dry ground with open space if the selected shore is under/near a tree.
-local function findOpenShorePoint(gp, cell, standOff)
-    if not hasTreeNearShore(gp + Vector3.new(0, standOff, 0)) then
-        return gp
-    end
-
-    local best, bestDist
-    for radius = 4, 16, 4 do
-        for angle = 0, 315, 45 do
-            local radians = math.rad(angle)
-            local x = gp.X + math.cos(radians) * radius
-            local z = gp.Z + math.sin(radians) * radius
-            local y, material = groundInfo(x, z, gp.Y)
-            if y and material ~= Enum.Material.Water and math.abs(y - gp.Y) <= 4 then
-                local candidate = Vector3.new(x, y, z)
-                local shoreDistance = Vector3.new(candidate.X - cell.X, 0, candidate.Z - cell.Z).Magnitude
-                if shoreDistance <= 18 and not hasTreeNearShore(candidate + Vector3.new(0, standOff, 0)) then
-                    local dist = (candidate - gp).Magnitude
-                    if not bestDist or dist < bestDist then
-                        best, bestDist = candidate, dist
-                    end
-                end
-            end
-        end
-        if best then break end
-    end
-    return best
-end
-
 local function waterShoreLoop(force, info)
     local function active()
         return alive and not State.Cancel and (force or State[info.flag]) and getRoot() ~= nil
@@ -1836,15 +1615,6 @@ local function waterShoreLoop(force, info)
                 Cooldown.Water = tick() + 15
                 return key or "no shoreline found"
             end
-            local openGp = findOpenShorePoint(gp, cell, standOff)
-            if not openGp then
-                skip[key] = tick() + 120
-                fails += 1
-                setStatus("shore is blocked by trees; checking another spot")
-                task.wait(0.1)
-                continue
-            end
-            gp = openGp
             local target = gp + Vector3.new(0, standOff, 0)
             setStatus(string.format("going to the shore (%.0f studs)", (target - r.Position).Magnitude))
             State.Searching = false
@@ -1937,7 +1707,6 @@ local function nearestGrassVector(from)
     local best, bestDistance
     local function consider(pos)
         if typeof(pos) ~= "Vector3" then return end
-        if isInsideTreeDangerZone(pos) then return end
         local distance = (pos - from).Magnitude
         if not bestDistance or distance < bestDistance then best, bestDistance = pos, distance end
     end
