@@ -887,6 +887,10 @@ local function foodPromptLoop(force, info)
         if not force and shouldYield("Food") then leave(); return "paused food, water is low" end
         root = getRoot()
 
+        if candidateBase and v > candidateBase + 0.1 then
+            probeHit = tick()
+            candidateBase, candidateSince = nil, 0
+        end
         local promptActive = promptNow()
         if holding or tick() - probeHit < 2 then
             -- Only call it eating after the food stat actually increases.
