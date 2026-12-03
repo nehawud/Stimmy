@@ -6212,6 +6212,39 @@ end)() -- End isolated Movement tab function
                 ["Sequoia Heartwood"] = { position = Vector3.new(1195.84, 82.87, 93.97) },
             },
         },
+        [18214855317] = {
+            LocationNames = {
+                "Savannah Mirage", "Savannah Heights", "Pride Rock", "Hippo Swamp",
+                "Sabie Delta", "Savannah Plains", "Tshukudu Canyon", "Sablerock",
+                "Mbali River Bend", "Nyala Forest", "Simba Falls",
+            },
+            LocationAliases = {
+                ["Savannah Mirage"] = { "savannah mirage" },
+                ["Savannah Heights"] = { "savannah heights" },
+                ["Pride Rock"] = { "pride rock" },
+                ["Hippo Swamp"] = { "hippo swamp" },
+                ["Sabie Delta"] = { "sabie delta" },
+                ["Savannah Plains"] = { "savannah plains" },
+                ["Tshukudu Canyon"] = { "tshukudu canyon" },
+                ["Sablerock"] = { "sab lerock", "sab lerock", "sab lerock" },
+                ["Mbali River Bend"] = { "mbali river bend" },
+                ["Nyala Forest"] = { "nyala forest" },
+                ["Simba Falls"] = { "simba falls" },
+            },
+            ResolvedLocations = {
+                ["Savannah Mirage"] = { position = Vector3.new(-7283.92, 2.98, 2565.60) },
+                ["Savannah Heights"] = { position = Vector3.new(-9153.59, 1.43, 1811.93) },
+                ["Pride Rock"] = { position = Vector3.new(-5933.68, 4.00, 4438.36) },
+                ["Hippo Swamp"] = { position = Vector3.new(-7924.42, 9.21, 3824.28) },
+                ["Sabie Delta"] = { position = Vector3.new(-8463.65, -2.42, 6761.89) },
+                ["Savannah Plains"] = { position = Vector3.new(-6510.10, 4.14, 7433.26) },
+                ["Tshukudu Canyon"] = { position = Vector3.new(-3419.52, 12.86, 8551.05) },
+                ["Sablerock"] = { position = Vector3.new(-3201.45, 8.16, 4990.06) },
+                ["Mbali River Bend"] = { position = Vector3.new(-4179.22, 2.59, 4125.37) },
+                ["Nyala Forest"] = { position = Vector3.new(-3339.18, -1.32, 2561.96) },
+                ["Simba Falls"] = { position = Vector3.new(-5179.98, 4.63, 215.12) },
+            },
+        },
     }
     local currentPlaceId = game.PlaceId
     local currentPlaceConfig = PlaceDestinationSets[currentPlaceId]
