@@ -6675,6 +6675,7 @@ end)()
 local MiscTab = Window:Tab({ Title = "Misc", Icon = "package" })
 hook(MiscTab)
 
+;(function() -- Isolate Move Slots UI, lookup tables, and callbacks into their own register frame.
 MiscTab:Section({ Title = "Move Slots" })
 
 local function getMoveSlotSpecies(savedName)
@@ -6859,6 +6860,8 @@ MiscTab:Button({
         notify("Move Slots", summary .. " | Destination: " .. tostring(slot))
     end,
 })
+
+end)()
 
 end -- Misc tab scope
 
