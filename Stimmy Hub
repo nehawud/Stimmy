@@ -163,10 +163,10 @@ end
 -- require both bars to reach the configured target before ending the cycle.
 local function waterRefillComplete()
     local water = readStat("Water")
-    if not water or water < 100 then return false end
+    if not water or water < Config.RefillTarget then return false end
     if isFlamingo() then
         local food = readStat("Food")
-        return food ~= nil and food >= 100
+        return food ~= nil and food >= Config.RefillTarget
     end
     return true
 end
@@ -190,13 +190,15 @@ local function fireSafe(fn)
     end)
 end
 
--- Water takes priority when thirst crosses the configured refill threshold.
--- Once a water cycle starts, its own completion check keeps it running to 100%.
+-- when both Auto Eat and Auto Drink are on: if the OTHER stat is urgent (low) while
+-- this one is fine, stop this cycle so the scheduler can run the other one
 local function shouldYield(kind)
-    if kind == "Water" or not State.Drinking then return false end
-    if kind ~= "Food" then return false end
-    local water = readStat("Water")
-    return water ~= nil and water < Config.RefillStart
+    if kind == "Water" and isFlamingo() then return false end
+    local other = kind == "Water" and "Food" or "Water"
+    if not State[Kinds[other].flag] then return false end
+    if tick() < Cooldown[other] then return false end
+    local mine, theirs = readStat(kind), readStat(other)
+    return mine ~= nil and theirs ~= nil and mine >= Config.UrgentBelow and theirs < Config.UrgentBelow
 end
 
 -- ================= "CLICK E TO EAT/DRINK" PROMPT =================
@@ -652,18 +654,8 @@ end
 
 local function findClearGroundStandPoint(basePos, standOff, maxRadius, requireGrass, sourcePos, maxSourceDistance)
     local function test(x, z)
-        local ground, material
-        if requireGrass then
-            -- Grass targets must be verified against Terrain itself. A tree trunk,
-            -- plant part, or canopy must never count as the ground under a grass voxel.
-            local grassSurface = grassGround(x, z, basePos.Y)
-            if not grassSurface then return nil end
-            ground = grassSurface.Y
-            x, z = grassSurface.X, grassSurface.Z
-        else
-            ground, material = groundInfo(x, z, basePos.Y)
-            if not ground then return nil end
-        end
+        local ground, material = groundInfo(x, z, basePos.Y)
+        if not ground or (requireGrass and material ~= Enum.Material.Grass) then return nil end
         local candidateGround = Vector3.new(x, ground, z)
         if sourcePos and maxSourceDistance then
             local flatDistance = Vector3.new(x - sourcePos.X, 0, z - sourcePos.Z).Magnitude
@@ -975,14 +967,10 @@ end
 -- confirms there really is grass terrain under (x, z) and returns the exact surface point
 local function grassGround(x, z, refY)
     local params = RaycastParams.new()
-    -- Ignore every plant/tree BasePart: only the actual terrain surface can
-    -- validate a grass target, even when foliage is directly above it.
-    params.FilterType = Enum.RaycastFilterType.Include
-    params.FilterDescendantsInstances = { workspace.Terrain }
-    local res = workspace:Raycast(Vector3.new(x, refY + 30, z), Vector3.new(0, -60, 0), params)
-    if res and res.Instance == workspace.Terrain and GrassMats[res.Material] then
-        return res.Position
-    end
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { LocalPlayer.Character }
+    local res = workspace:Raycast(Vector3.new(x, refY + 20, z), Vector3.new(0, -40, 0), params)
+    if res and GrassMats[res.Material] then return res.Position end
     return nil
 end
 
@@ -1545,33 +1533,11 @@ local function waterShoreLoop(force, info)
     local atSpot = false
     local currentTarget, currentCell
 
-    local function leaveShore()
-        stopHold()
-        if not currentTarget or not currentCell then return end
-        local away = Vector3.new(
-            currentTarget.X - currentCell.X, 0, currentTarget.Z - currentCell.Z
-        )
-        if away.Magnitude < 0.1 then return end
-        local inlandBase = currentTarget + away.Unit * 5
-        local retreatPoint = findClearGroundStandPoint(
-            inlandBase, standOff, 6, false, currentCell, 24
-        )
-        if not retreatPoint then return end
-        setStatus("moving inland from shoreline")
-        State.Searching = false
-        refreshNoclip()
-        moveToShore(retreatPoint, true)
-        State.Searching = true
-        refreshNoclip()
-    end
-
     while active() do
         local v = readStat("Water")
         if not v then stopHold(); return "can't read water stat" end
-        if waterRefillComplete() then
-            leaveShore()
-            return "water and hunger full"
-        end
+        if waterRefillComplete() then stopHold(); return "water and hunger full" end
+        if not force and shouldYield("Water") then stopHold(); return "paused water, food is low" end
 
         if atSpot then
             -- Rain can raise the shoreline water while the animal is drinking.
@@ -2021,11 +1987,6 @@ end
 local function runCycle(kind, force)
     -- Flamingos only use drinking; their drink action fills both bars.
     if kind == "Food" and isFlamingo() then return end
-    -- Do not allow a direct food-cycle start to bypass the configured thirst threshold.
-    if kind == "Food" and State.Drinking then
-        local water = readStat("Water")
-        if water ~= nil and water < Config.RefillStart then return end
-    end
     -- Never consume a refill cycle while the player is between characters or
     -- before the new animal has finished loading. The scheduler will retry.
     if State.Busy or State.GoingHome or State.RespawnRecovering or State.UnderMapRecovering or not getRoot() then return end
@@ -2212,8 +2173,18 @@ local function runCycle(kind, force)
         local r = getRoot()
         -- Do not start a return trip after the user manually cancels a refill.
         if not State.Cancel and kind == "Water" and waterRefillComplete() and r then
-            -- Shoreline mode already moved a short distance inland before returning.
-            -- Leave food targeting to the normal Auto Eat cycle.
+            local grassTarget = nearestGrassVector(r.Position)
+            if grassTarget then
+                setStatus("returning to nearest grass")
+                moveTo(grassTarget, true)
+                r = getRoot()
+                if r then
+                    r.CFrame = CFrame.new(grassTarget) * (r.CFrame - r.CFrame.Position)
+                    r.AssemblyLinearVelocity = Vector3.zero
+                end
+            else
+                setStatus("no known grass vector found")
+            end
             WaterOrigin, LastWaterPos = nil, nil
         elseif not State.Cancel and kind ~= "Water" and State.ReturnBack and origin and r and not (kind == "Food" and not State.ReturnFood) then
             setStatus("returning")
@@ -2333,25 +2304,22 @@ task.spawn(function()
             and not State.Busy and not State.GoingHome
             and (State.Eating or State.Drinking) and isAutoFarmReady() then
             local w, f = readStat("Water"), readStat("Food")
+            local queue = {}
             local flamingoNeedsDrink = isFlamingo() and f ~= nil and f < Config.RefillStart
-            local waterNeedsDrink = State.Drinking and w ~= nil
-                and (w < Config.RefillStart or flamingoNeedsDrink)
-            local foodNeedsEat = State.Eating and not isFlamingo()
-                and f ~= nil and f < Config.RefillStart and tick() > Cooldown.Food
-            if waterNeedsDrink then
-                -- Thirst is always first. If water is cooling down after a failed
-                -- search, wait rather than starting food while thirst is still low.
-                if tick() > Cooldown.Water or flamingoNeedsDrink then
-                    local okc, errc = pcall(runCycle, "Water", false)
-                    if not okc then
-                        warn("[AnimalFarm] cycle error: " .. tostring(errc))
-                        State.Busy, State.InCycle, State.Searching = false, false, false
-                        stopHold()
-                        refreshNoclip()
-                    end
-                end
-            elseif foodNeedsEat then
-                local okc, errc = pcall(runCycle, "Food", false)
+            if State.Drinking and w
+                and (tick() > Cooldown.Water or flamingoNeedsDrink)
+                and (w < Config.RefillStart or flamingoNeedsDrink) then
+                -- A low Flamingo hunger bar is also a drinking need. Do not let
+                -- a previous water-search cooldown block this combined refill.
+                table.insert(queue, { "Water", math.min(w, flamingoNeedsDrink and f or w) })
+            end
+            if State.Eating and not isFlamingo() and f and f < Config.RefillStart
+                and tick() > Cooldown.Food then
+                table.insert(queue, { "Food", f })
+            end
+            table.sort(queue, function(a, b) return a[2] < b[2] end)
+            if queue[1] then
+                local okc, errc = pcall(runCycle, queue[1][1], false)
                 if not okc then
                     warn("[AnimalFarm] cycle error: " .. tostring(errc))
                     State.Busy, State.InCycle, State.Searching = false, false, false
