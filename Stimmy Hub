@@ -1622,25 +1622,27 @@ local function waterShoreLoop(force, info)
                 startHold(target, face)
                 currentTarget, currentCell = target, cell
                 LastWaterPos = target
-                -- the prompt text can linger, so the real check is: does the water bar rise here?
-                local base = waterRefillProgress()
-                local t0, rose = tick(), false
-                while active() and tick() - t0 < math.max(Config.PromptWait, 2.5) do
+                -- Treat the actual drink prompt as confirmation that this shore is usable.
+                -- Keep the character locked in place as soon as the prompt appears;
+                -- do not make the water stat rise before accepting the spot.
+                local promptDeadline = tick() + math.max(Config.PromptWait, 2.5)
+                local promptFound = promptOn("Water", true)
+                while active() and not promptFound and tick() < promptDeadline do
                     if canFire("Water") then fireSafe(info.fire) end
-                    task.wait(Config.FireInterval)
-                    local nv = waterRefillProgress()
-                    if nv and nv > base + 0.1 then rose = true; break end
+                    task.wait(0.1)
+                    promptFound = promptOn("Water", true)
                 end
-                if rose then
+                if promptFound then
                     atSpot = true
                     best = waterRefillProgress()
                     setStatus("drinking at the shore")
+                    if canFire("Water") then fireSafe(info.fire) end
                 else
                     stopHold()
                     currentTarget, currentCell = nil, nil
                     skip[key] = tick() + 120
                     fails += 1
-                    setStatus("can't drink here, trying another spot")
+                    setStatus("no drink prompt here, trying another spot")
                 end
             end
         end
