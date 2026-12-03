@@ -739,7 +739,7 @@ end
 -- the live Drink prompt is also a valid arrival signal: tall animals and
 -- characters under canopy/tree geometry can reach the prompt before their
 -- root reaches the calculated ground-level stand point.
-local function moveToShore(targetPos, ignoreCancel, acceptDrinkPrompt)
+local function moveToShore(targetPos, ignoreCancel, acceptPromptKind)
     local root = getRoot()
     local char = LocalPlayer.Character
     local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -758,6 +758,11 @@ local function moveToShore(targetPos, ignoreCancel, acceptDrinkPrompt)
     end
     local speed = tuneRecord and tuneRecord.speed or requestedSpeed
     local oldWalkSpeed = hum.WalkSpeed
+
+    -- This travel method relies on physical collisions and the support platform.
+    -- Disable farm noclip for the duration; the caller refreshes its requested
+    -- noclip state again after this function returns.
+    setNoclip(false)
 
     -- Temporary invisible floor follows beneath the character for the entire
     -- trip. Its height is held at the starting floor level so it can catch the
@@ -816,7 +821,7 @@ local function moveToShore(targetPos, ignoreCancel, acceptDrinkPrompt)
             reached = false
             break
         end
-        if acceptDrinkPrompt and promptOn("Water", true) then
+        if acceptPromptKind and promptOn(acceptPromptKind, true) then
             cleanupTrip()
             return true
         end
@@ -841,7 +846,7 @@ local function moveToShore(targetPos, ignoreCancel, acceptDrinkPrompt)
                 reached = false
                 break
             end
-            if acceptDrinkPrompt and promptOn("Water", true) then
+            if acceptPromptKind and promptOn(acceptPromptKind, true) then
                 cleanupTrip()
                 return true
             end
@@ -1239,7 +1244,7 @@ local function foodTerrainLoop(force, info)
                 setStatus(string.format("going to grass (%.0f studs)", (target - r.Position).Magnitude))
                 State.Searching = false
                 refreshNoclip()
-                local arrived = moveToShore(target, false, true)
+                local arrived = moveToShore(target, false, "Food")
                 State.Searching = true
                 refreshNoclip()
                 if State.Cancel or not alive then stopHold(); return "stopped", false end
