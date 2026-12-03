@@ -2402,6 +2402,85 @@ local Window = WindUI:CreateWindow({
     Theme = "Dark",
 })
 
+-- ================= OBSIDIAN SIDE-BY-SIDE TEST =================
+-- Temporary UI-only test: the existing WindUI interface and all features remain unchanged.
+(function()
+    local ok, err = pcall(function()
+        local Obsidian = loadstring(game:HttpGet(
+            "https://raw.githubusercontent.com/deividcomsono/Obsidian/refs/heads/main/Library.lua"
+        ))()
+
+        Obsidian.ForceCheckbox = false
+        Obsidian.ShowToggleFrameInKeybinds = true
+
+        local TestWindow = Obsidian:CreateWindow({
+            Title = "Stimmy Hub | Obsidian Test",
+            Footer = "Temporary UI test — WindUI is still active",
+            Size = UDim2.fromOffset(540, 440),
+            Center = true,
+            AutoShow = true,
+            NotifySide = "Right",
+            ShowCustomCursor = false,
+        })
+
+        local TestTab = TestWindow:AddTab("UI Test", "flask")
+        local TestGroup = TestTab:AddLeftGroupbox("Component Preview")
+
+        TestGroup:AddLabel("Obsidian loaded successfully. This window is separate from the live Stimmy controls.", true)
+
+        TestGroup:AddButton({
+            Text = "Test Button",
+            Func = function()
+                Obsidian:Notify({
+                    Title = "Obsidian Test",
+                    Description = "The test button is working.",
+                    Time = 3,
+                })
+            end,
+        })
+
+        TestGroup:AddToggle("StimmyObsidianTestToggle", {
+            Text = "Example Toggle",
+            Default = false,
+            Callback = function(Value)
+                print("[Stimmy Obsidian Test] Toggle:", Value)
+            end,
+        })
+
+        TestGroup:AddSlider("StimmyObsidianTestSlider", {
+            Text = "Example Slider",
+            Default = 50,
+            Min = 0,
+            Max = 100,
+            Rounding = 0,
+            Callback = function(Value)
+                print("[Stimmy Obsidian Test] Slider:", Value)
+            end,
+        })
+
+        TestGroup:AddDropdown("StimmyObsidianTestDropdown", {
+            Text = "Example Dropdown",
+            Values = { "Option 1", "Option 2", "Option 3" },
+            Default = 1,
+            Multi = false,
+            Callback = function(Value)
+                print("[Stimmy Obsidian Test] Dropdown:", Value)
+            end,
+        })
+    end)
+
+    if not ok then
+        warn("[Stimmy Obsidian Test] Failed to load:", err)
+        pcall(function()
+            WindUI:Notify({
+                Title = "Obsidian Test Failed",
+                Content = tostring(err),
+                Duration = 6,
+            })
+        end)
+    end
+end)()
+
 -- ================= CONFIG SAVE SYSTEM =================
 local HttpService = game:GetService("HttpService")
 local FS_OK = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
