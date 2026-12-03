@@ -6226,7 +6226,7 @@ end)() -- End isolated Movement tab function
                 ["Sabie Delta"] = { "sabie delta" },
                 ["Savannah Plains"] = { "savannah plains" },
                 ["Tshukudu Canyon"] = { "tshukudu canyon" },
-                ["Sablerock"] = { "sab lerock", "sab lerock", "sab lerock" },
+                ["Sablerock"] = { "sab lerock", "sab le rock", "sablerock" },
                 ["Mbali River Bend"] = { "mbali river bend" },
                 ["Nyala Forest"] = { "nyala forest" },
                 ["Simba Falls"] = { "simba falls" },
