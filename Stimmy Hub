@@ -6649,7 +6649,7 @@ MenuTab:Button({
 
 
 
-local keyConn = UIS.InputBegan:Connect(function(input, gp)
+env.StimmyKeyConn = UIS.InputBegan:Connect(function(input, gp)
     if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
     if QuickBindCapturing then return end
     if capturingKey then
@@ -7195,7 +7195,7 @@ env.AnimalFarmStop = function()
     if weatherTerrainChildConn then weatherTerrainChildConn:Disconnect() end
     if weatherWorkspaceChildConn then weatherWorkspaceChildConn:Disconnect() end
     if weatherRenderConn then weatherRenderConn:Disconnect() end
-    if keyConn then keyConn:Disconnect() end
+    if env.StimmyKeyConn then env.StimmyKeyConn:Disconnect(); env.StimmyKeyConn = nil end
     if autoFarmCharacterConn then autoFarmCharacterConn:Disconnect() end
     if animalNameConn then animalNameConn:Disconnect(); animalNameConn = nil end
     if HitboxCleanup then pcall(HitboxCleanup) end
