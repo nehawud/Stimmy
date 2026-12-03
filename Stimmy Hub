@@ -6182,35 +6182,50 @@ end)() -- End isolated Movement tab function
     local TravelTab = Window:Tab({ Title = "Travel", Icon = "map-pin" })
     hook(TravelTab)
 
-    local LocationNames = {
-        "Isla Umbra", "Skyridge Point", "Starfall Crater", "Slopehorn Hill",
-        "Smoketip Peak", "Nest Rock", "Nesting Grounds", "Sequoia Heartwood",
+    -- Each Roblox place gets its own destination set. Add the other two PlaceIds
+    -- and their coordinates here when the user supplies them.
+    local PlaceDestinationSets = {
+        [75541741887441] = {
+            LocationNames = {
+                "Isla Umbra", "Skyridge Point", "Starfall Crater", "Slopehorn Hill",
+                "Smoketip Peak", "Nest Rock", "Nesting Grounds", "Sequoia Heartwood",
+            },
+            LocationAliases = {
+                ["Isla Umbra"] = { "isla umbra" },
+                ["Skyridge Point"] = { "skyridge point", "skyridge" },
+                ["Starfall Crater"] = { "starfall crater", "starfall" },
+                ["Slopehorn Hill"] = { "slopehorn hill", "slopehorn" },
+                ["Smoketip Peak"] = { "smoketip peak", "smoketip" },
+                ["Nest Rock"] = { "nest rock" },
+                ["Nesting Grounds"] = { "nesting grounds" },
+                ["Sequoia Heartwood"] = { "sequoia heartwood", "sequoia" },
+            },
+            -- Preset coordinates supplied by the user from the in-game map.
+            ResolvedLocations = {
+                ["Isla Umbra"] = { position = Vector3.new(145.99, 54.81, -1478.87) },
+                ["Skyridge Point"] = { position = Vector3.new(-1365.23, 202.89, -277.70) },
+                ["Starfall Crater"] = { position = Vector3.new(-563.57, 102.27, 352.29) },
+                ["Slopehorn Hill"] = { position = Vector3.new(-1413.89, 87.47, 1505.98) },
+                ["Smoketip Peak"] = { position = Vector3.new(15.05, 138.37, 1640.89) },
+                ["Nest Rock"] = { position = Vector3.new(200.43, 73.67, -267.74) },
+                ["Nesting Grounds"] = { position = Vector3.new(627.18, 70.34, 491.17) },
+                ["Sequoia Heartwood"] = { position = Vector3.new(1195.84, 82.87, 93.97) },
+            },
+        },
     }
-    local LocationAliases = {
-        ["Isla Umbra"] = { "isla umbra" },
-        ["Skyridge Point"] = { "skyridge point", "skyridge" },
-        ["Starfall Crater"] = { "starfall crater", "starfall" },
-        ["Slopehorn Hill"] = { "slopehorn hill", "slopehorn" },
-        ["Smoketip Peak"] = { "smoketip peak", "smoketip" },
-        ["Nest Rock"] = { "nest rock" },
-        ["Nesting Grounds"] = { "nesting grounds" },
-        ["Sequoia Heartwood"] = { "sequoia heartwood", "sequoia" },
-    }
+    local currentPlaceId = game.PlaceId
+    local currentPlaceConfig = PlaceDestinationSets[currentPlaceId]
+    local LocationNames = currentPlaceConfig and currentPlaceConfig.LocationNames or {}
+    local LocationAliases = currentPlaceConfig and currentPlaceConfig.LocationAliases or {}
+    local resolvedLocations = currentPlaceConfig and currentPlaceConfig.ResolvedLocations or {}
     local selectedLocation = LocationNames[1]
-    -- Preset coordinates supplied by the user from the in-game map.
-    local resolvedLocations = {
-        ["Isla Umbra"] = { position = Vector3.new(145.99, 54.81, -1478.87) },
-        ["Skyridge Point"] = { position = Vector3.new(-1365.23, 202.89, -277.70) },
-        ["Starfall Crater"] = { position = Vector3.new(-563.57, 102.27, 352.29) },
-        ["Slopehorn Hill"] = { position = Vector3.new(-1413.89, 87.47, 1505.98) },
-        ["Smoketip Peak"] = { position = Vector3.new(15.05, 138.37, 1640.89) },
-        ["Nest Rock"] = { position = Vector3.new(200.43, 73.67, -267.74) },
-        ["Nesting Grounds"] = { position = Vector3.new(627.18, 70.34, 491.17) },
-        ["Sequoia Heartwood"] = { position = Vector3.new(1195.84, 82.87, 93.97) },
-    }
     local lastScanText = ""
     local scanStatus = TravelTab:Paragraph({ Title = "Diagnostics: Preset map coordinates loaded. Scan for additional landmark details." })
-    local locationStatus = TravelTab:Paragraph({ Title = "Selected location: Isla Umbra | Preset coordinates loaded." })
+    local locationStatus = TravelTab:Paragraph({
+        Title = currentPlaceConfig
+            and ("Place ID: " .. tostring(currentPlaceId) .. " | Selected location: " .. tostring(selectedLocation) .. " | Preset coordinates loaded.")
+            or ("Place ID: " .. tostring(currentPlaceId) .. " | No destinations configured for this place yet."),
+    })
 
     ;(function() -- Isolate coordinate formatting and clipboard diagnostics.
     local function vectorText(pos)
@@ -6226,6 +6241,12 @@ end)() -- End isolated Movement tab function
     end
 
     TravelTab:Section({ Title = "Diagnostics" })
+    TravelTab:Button({
+        Title = "Copy Current Place ID",
+        Callback = function()
+            copyTravelText("Place ID: " .. tostring(game.PlaceId), "Place ID copied")
+        end,
+    })
     TravelTab:Button({
         Title = "Copy My Coordinates",
         Callback = function()
@@ -6278,6 +6299,7 @@ end)() -- End isolated Movement tab function
             table.sort(nearby, function(a, b) return a.distance < b.distance end)
             local lines = {
                 "STIMMY TRAVEL DIAGNOSTICS",
+                "Place ID: " .. tostring(currentPlaceId),
                 "Player position: " .. vectorText(origin),
                 "LANDMARK MATCHES:",
             }
@@ -6299,7 +6321,13 @@ end)() -- End isolated Movement tab function
             lastScanText = table.concat(lines, "\n")
             pcall(function() scanStatus:SetTitle("Diagnostics: Scan complete | " .. matched .. "/" .. #LocationNames .. " landmarks matched. Press Copy Scan Results.") end)
             local selected = resolvedLocations[selectedLocation]
-            pcall(function() locationStatus:SetTitle("Selected location: " .. selectedLocation .. (selected and (" | " .. vectorText(selected.position)) or " | Not found yet.")) end)
+            pcall(function()
+                if selectedLocation then
+                    locationStatus:SetTitle("Place ID: " .. tostring(currentPlaceId) .. " | Selected location: " .. selectedLocation .. (selected and (" | " .. vectorText(selected.position)) or " | Not found yet."))
+                else
+                    locationStatus:SetTitle("Place ID: " .. tostring(currentPlaceId) .. " | No destinations configured for this place yet.")
+                end
+            end)
             notify("Diagnostics complete", matched .. "/" .. #LocationNames .. " landmarks matched.")
         end,
     })
@@ -6339,7 +6367,7 @@ end)() -- End isolated Movement tab function
             if type(chosen) == "string" and LocationAliases[chosen] then
                 selectedLocation = chosen
                 local found = resolvedLocations[chosen]
-                pcall(function() locationStatus:SetTitle("Selected location: " .. chosen .. (found and (" | " .. vectorText(found.position)) or " | Scan diagnostics to find coordinates.")) end)
+                pcall(function() locationStatus:SetTitle("Place ID: " .. tostring(currentPlaceId) .. " | Selected location: " .. chosen .. (found and (" | " .. vectorText(found.position)) or " | Scan diagnostics to find coordinates.")) end)
             end
         end,
     })
@@ -6364,7 +6392,11 @@ end)() -- End isolated Movement tab function
         Callback = function()
             if travelRunning then notify("Travel", "A trip is already in progress. Use Stop Travel to cancel it."); return end
             local destination = resolvedLocations[selectedLocation]
-            if not destination then notify("Location not scanned", "Run Scan Map Locations first."); return end
+            if not currentPlaceConfig then
+                notify("Place not configured", "Copy Current Place ID and send it so its destinations can be added.")
+                return
+            end
+            if not destination then notify("Location unavailable", "Choose a destination configured for this place."); return end
             if not getRoot() then notify("Travel", "Your character is not ready."); return end
             travelCancelRequested = false
             travelRunning = true
