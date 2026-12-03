@@ -4049,7 +4049,7 @@ do
 
     -- Anti Grab runs in its own function scope so its locals never consume
     -- registers from the large Combat tab scope.
-    local function stimmyScope1()
+    env.stimmyScope1 = function()
     -- ---------- anti grab ----------
     local Latch = { on = false, delay = 0.1 }
     HitFeature.state.Latch = Latch
@@ -4119,11 +4119,12 @@ do
         Callback = function(v) Latch.delay = math.clamp(v, 0, 1) end,
     })
     end
-    stimmyScope1()
+    env.stimmyScope1()
+    env.stimmyScope1 = nil
 
 
     -- Group/friend auto-whitelisting has its own local-register frame.
-    local function stimmyScope2()
+    env.stimmyScope2 = function()
     local AutoWhitelistGroup = { on = false }
     CombatTab:Section({ Title = "Auto Whitelist" })
     CombatTab:Toggle({
@@ -4133,7 +4134,7 @@ do
         Callback = function(v) AutoWhitelistGroup.on = v end,
     })
 
-    local function stimmyScope3()
+    env.stimmyScope3 = function()
         local AutoWhitelistFriends = { on = false, loaded = false, ids = {} }
 
         local function addFriendToWhitelists(player)
@@ -4202,7 +4203,7 @@ do
         end))
 
 
-        local function stimmyScope4()
+        env.stimmyScope4 = function()
             local AnimalNameWhitelist = { query = "" }
 
             local function normalizeName(value)
@@ -4381,9 +4382,11 @@ do
             -- Intentionally event-free: matching runs once when the user submits the input.
             -- No background polling, PlayerAdded hooks, or Workspace descendant watchers.
         end
-        stimmyScope4()
+        env.stimmyScope4()
+        env.stimmyScope4 = nil
     end
-    stimmyScope3()
+    env.stimmyScope3()
+    env.stimmyScope3 = nil
 
     -- Group whitelist runs in a single small worker scope to avoid main-chunk register pressure.
     task.spawn(function()
@@ -4500,9 +4503,10 @@ do
     end)
 
     end
-    stimmyScope2()
+    env.stimmyScope2()
+    env.stimmyScope2 = nil
 
-    local function stimmyScope5()
+    env.stimmyScope5 = function()
     local PredatorAlert = { on = false, distanceMeters = 10, ignoredPlayers = {} }
     local predatorSound = Instance.new("Sound")
     predatorSound.Name = "StimmyPredatorAlert"
@@ -4666,7 +4670,8 @@ do
     end)
 
     end
-    stimmyScope5()
+    env.stimmyScope5()
+    env.stimmyScope5 = nil
 
     HitboxCleanup = function()
         HitFeature.state.on = false
@@ -4683,7 +4688,7 @@ end
 
 -- ================= TAB: VISUALS (ESP) =================
 local VisualsCleanup = nil;
-local function stimmyScope6()
+env.stimmyScope6 = function()
     local VisualsTab = Window:Tab({ Title = "Visuals", Icon = "eye" })
     hook(VisualsTab)
 
@@ -5386,7 +5391,8 @@ local function stimmyScope6()
         if camConn then camConn:Disconnect() end
     end
 end
-stimmyScope6()
+env.stimmyScope6()
+env.stimmyScope6 = nil
 
 -- ================= WEATHER & TIME EFFECTS =================
 -- Keep these connections separate so they can be cleanly stopped on rerun.
@@ -5717,7 +5723,7 @@ local function getSavedCharacterNames()
 end
 
 -- ================= AUTO GROW =================
-local function stimmyScope7()
+env.stimmyScope7 = function()
 -- Queue saved animals, watch the active character's GrowthPercentage, then reset and spawn the next.
 Tab:Section({ Title = "Auto Grow" })
 
@@ -6138,7 +6144,8 @@ task.spawn(function()
     end
 end)
 end
-stimmyScope7()
+env.stimmyScope7()
+env.stimmyScope7 = nil
 
 Tab:Section({ Title = "Auto Spawn" })
 
@@ -6531,7 +6538,7 @@ env.StimmyMovementTabScope()
 env.StimmyMovementTabScope = nil
 
 
-local function stimmyScope8() -- Travel controls and diagnostics get their own Luau register frame.
+env.stimmyScope8 = function() -- Travel controls and diagnostics get their own Luau register frame.
     local TravelTab = Window:Tab({ Title = "Travel", Icon = "map-pin" })
     hook(TravelTab)
 
@@ -6627,7 +6634,7 @@ local function stimmyScope8() -- Travel controls and diagnostics get their own L
     local resolvedLocations = currentPlaceConfig and currentPlaceConfig.ResolvedLocations or {}
     local selectedLocation = LocationNames[1]
 
-    local function stimmyScope9() -- Isolate destination selection UI and its callbacks.
+    env.stimmyScope9 = function() -- Isolate destination selection UI and its callbacks.
     TravelTab:Section({ Title = "Destinations" })
     local LocationDropdown = TravelTab:Dropdown({
         Title = "Choose a Location",
@@ -6652,9 +6659,10 @@ local function stimmyScope8() -- Travel controls and diagnostics get their own L
     })
 
     end
-    stimmyScope9()
+    env.stimmyScope9()
+    env.stimmyScope9 = nil
 
-    local function stimmyScope10() -- Isolate travel movement, noclip, and stop callbacks.
+    env.stimmyScope10 = function() -- Isolate travel movement, noclip, and stop callbacks.
     local travelRunning = false
     local travelCancelRequested = false
 
@@ -6716,11 +6724,13 @@ local function stimmyScope8() -- Travel controls and diagnostics get their own L
         end,
     })
     end
-    stimmyScope10()
+    env.stimmyScope10()
+    env.stimmyScope10 = nil
 end
-stimmyScope8()
+env.stimmyScope8()
+env.stimmyScope8 = nil
 
-local function stimmyScope11()
+env.stimmyScope11 = function()
     local waterWalkActive = false
     local waterWalkConn = RunService.Stepped:Connect(function()
         if Config.WaterWalkEnabled then
@@ -6755,7 +6765,8 @@ local function stimmyScope11()
         if env.WaterWalkCleanup then pcall(env.WaterWalkCleanup) end
     end
 end
-stimmyScope11()
+env.stimmyScope11()
+env.stimmyScope11 = nil
 
 
 
@@ -6765,7 +6776,7 @@ env.StimmyMiscTabScope = function()
 local MiscTab = Window:Tab({ Title = "Misc", Icon = "package" })
 hook(MiscTab)
 
-local function stimmyScope12() -- Isolate Move Slots UI, lookup tables, and callbacks into their own register frame.
+env.stimmyScope12 = function() -- Isolate Move Slots UI, lookup tables, and callbacks into their own register frame.
 MiscTab:Section({ Title = "Move Slots" })
 
 local function getMoveSlotSpecies(savedName)
@@ -6952,13 +6963,14 @@ MiscTab:Button({
 })
 
 end
-stimmyScope12()
+env.stimmyScope12()
+env.stimmyScope12 = nil
 end
 env.StimmyMiscTabScope()
 env.StimmyMiscTabScope = nil
 
 -- Minimize callback is stored on env to avoid another main-chunk local register.
-local function stimmyScope13() -- Isolate FPS and Stream Proof tab controls.
+env.stimmyScope13 = function() -- Isolate FPS and Stream Proof tab controls.
 
 -- ================= TAB: FPS =================
 local FPSTab = Window:Tab({ Title = "FPS", Icon = "gauge" })
@@ -6986,10 +6998,11 @@ FPSTab:Toggle({
 
 
 end
-stimmyScope13()
+env.stimmyScope13()
+env.stimmyScope13 = nil
 
 -- ================= TAB 4: CONFIG =================
-local function stimmyScope14()
+env.stimmyScope14 = function()
 local ConfigTab = Window:Tab({ Title = "Config", Icon = "user" })
 hook(ConfigTab)
 
@@ -7106,7 +7119,8 @@ env.UpdateStimmyAutoLoadLabel = refreshAutoLoadStatusText
 env.StimmyConfigDropdown = ConfigDropdown
 refreshAutoLoadStatusText()
 end
-stimmyScope14()
+env.stimmyScope14()
+env.stimmyScope14 = nil
 
 
 
@@ -7135,7 +7149,7 @@ env.StimmyToggleWindow = function()
     if setQuickOverlayVisible then setQuickOverlayVisible(WindowOpen) end
 end
 
-local function stimmyScope15() -- Isolate Stream Proof state and callback into its own register frame.
+env.stimmyScope15 = function() -- Isolate Stream Proof state and callback into its own register frame.
     local StreamProofWasWindowOpen
     Values.StreamProofEnabled = Values.StreamProofEnabled == true
     Values.SetStreamProof = function(enabled)
@@ -7155,9 +7169,10 @@ local function stimmyScope15() -- Isolate Stream Proof state and callback into i
         end
     end
 end
-stimmyScope15()
+env.stimmyScope15()
+env.stimmyScope15 = nil
 
-local function stimmyScope16() -- Isolate Quick Binds menu controls and key handling from the main register frame.
+env.stimmyScope16 = function() -- Isolate Quick Binds menu controls and key handling from the main register frame.
 -- ---- minimize key (default Right Alt) ----
 local MinKey = Enum.KeyCode.RightAlt
 local capturingKey = false
@@ -7175,7 +7190,7 @@ applyConfigMinKey = function(name) return setMinKey(name) end
 
 MinKeyLabel = MenuTab:Paragraph({ Title = "Minimize key: RightAlt" })
 
-local function stimmyScope17() -- Keep Quick Binds visibility UI in its own register frame.
+env.stimmyScope17 = function() -- Keep Quick Binds visibility UI in its own register frame.
 MenuTab:Dropdown({
     Title = "Hide Quick Binds",
     Values = {
@@ -7221,9 +7236,10 @@ MenuTab:Dropdown({
     end,
 })
 end
-stimmyScope17()
+env.stimmyScope17()
+env.stimmyScope17 = nil
 
-local function stimmyScope18() -- Keep minimize-key button callbacks in their own register frame.
+env.stimmyScope18 = function() -- Keep minimize-key button callbacks in their own register frame.
 MenuTab:Button({
     Title = "Change Minimize Key (then press a key)",
     Callback = function()
@@ -7232,9 +7248,10 @@ MenuTab:Button({
     end,
 })
 end
-stimmyScope18()
+env.stimmyScope18()
+env.stimmyScope18 = nil
 
-local function stimmyScope19() -- Keep keyboard input listener in its own register frame.
+env.stimmyScope19 = function() -- Keep keyboard input listener in its own register frame.
 env.StimmyKeyConn = UIS.InputBegan:Connect(function(input, gp)
     if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
     if QuickBindCapturing then return end
@@ -7251,14 +7268,16 @@ env.StimmyKeyConn = UIS.InputBegan:Connect(function(input, gp)
     if input.KeyCode == MinKey then env.StimmyToggleWindow() end
 end)
 end
-stimmyScope19()
+env.stimmyScope19()
+env.stimmyScope19 = nil
 end
-stimmyScope16()
+env.stimmyScope16()
+env.stimmyScope16 = nil
 end
 stimmyMenuTabScope()
 
 -- ================= TAB 2: SETTINGS =================
-local function stimmyScope20() -- Isolate refill and water settings controls.
+env.stimmyScope20 = function() -- Isolate refill and water settings controls.
 
 SettingsTab:Section({ Title = "Refill" })
 
@@ -7327,11 +7346,12 @@ SettingsTab:Toggle({
 
 
 end
-stimmyScope20()
+env.stimmyScope20()
+env.stimmyScope20 = nil
 
 
 -- Separate quick-bind overlay. It follows the main window's visibility.
-local function stimmyScope21()
+env.stimmyScope21 = function()
 local function setupQuickBindOverlay()
     local TweenService = game:GetService("TweenService")
     local quickGui = Instance.new("ScreenGui")
@@ -7591,9 +7611,10 @@ local function setupQuickBindOverlay()
 end
 setupQuickBindOverlay()
 end
-stimmyScope21()
+env.stimmyScope21()
+env.stimmyScope21 = nil
 
-local function stimmyScope22() -- Isolate movement and grass-search settings controls.
+env.stimmyScope22 = function() -- Isolate movement and grass-search settings controls.
 
 SettingsTab:Section({ Title = "Movement" })
 
@@ -7661,7 +7682,8 @@ SettingsTab:Button({
 })
 
 end
-stimmyScope22()
+env.stimmyScope22()
+env.stimmyScope22 = nil
 
 
 
