@@ -7033,24 +7033,26 @@ toggleWindow = function()
     if setQuickOverlayVisible then setQuickOverlayVisible(WindowOpen) end
 end
 
-local StreamProofWasWindowOpen
-Values.StreamProofEnabled = Values.StreamProofEnabled == true
-Values.SetStreamProof = function(enabled)
-    enabled = enabled == true
-    if Values.StreamProofEnabled == enabled then return end
-    Values.StreamProofEnabled = enabled
-    local streamProofElement = Elements["StreamProofEnabled"]
-    if streamProofElement and streamProofElement.el then
-        pcall(function() streamProofElement.el:Set(enabled) end)
+;(function() -- Isolate Stream Proof state and callback into its own register frame.
+    local StreamProofWasWindowOpen
+    Values.StreamProofEnabled = Values.StreamProofEnabled == true
+    Values.SetStreamProof = function(enabled)
+        enabled = enabled == true
+        if Values.StreamProofEnabled == enabled then return end
+        Values.StreamProofEnabled = enabled
+        local streamProofElement = Elements["StreamProofEnabled"]
+        if streamProofElement and streamProofElement.el then
+            pcall(function() streamProofElement.el:Set(enabled) end)
+        end
+        if enabled then
+            StreamProofWasWindowOpen = WindowOpen
+            if WindowOpen then toggleWindow() end
+        else
+            if StreamProofWasWindowOpen and not WindowOpen then toggleWindow() end
+            StreamProofWasWindowOpen = nil
+        end
     end
-    if enabled then
-        StreamProofWasWindowOpen = WindowOpen
-        if WindowOpen then toggleWindow() end
-    else
-        if StreamProofWasWindowOpen and not WindowOpen then toggleWindow() end
-        StreamProofWasWindowOpen = nil
-    end
-end
+end)()
 
 ;(function() -- Isolate Quick Binds menu controls and key handling from the main register frame.
 -- ---- minimize key (default Right Alt) ----
