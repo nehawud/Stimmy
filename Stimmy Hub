@@ -6491,9 +6491,8 @@ ConfigTab:Button({
     Callback = function() if loadConfig(SelectedAutoConfig, false) then refreshConfigDropdown() end end,
 })
 
-local AutoLoadLabel = nil
-local function updateAutoLoadLabel()
-    setLabel(AutoLoadLabel, "Auto Load Config: " .. (AutoConfigName ~= "" and AutoConfigName or "None"))
+local function refreshAutoLoadStatusText()
+    setLabel(env.StimmyAutoLoadLabel, "Auto Load Config: " .. (AutoConfigName ~= "" and AutoConfigName or "None"))
 end
 
 ConfigTab:Button({
@@ -6507,7 +6506,7 @@ ConfigTab:Button({
         AutoConfigName = target
         local prefsSaved = saveConfigPrefs()
         SelectedAutoConfig = target
-        refreshConfigDropdown(); updateAutoLoadLabel()
+        refreshConfigDropdown(); refreshAutoLoadStatusText()
         if prefsSaved then
             notify("Auto Load set", AutoConfigName)
         else
@@ -6526,7 +6525,7 @@ ConfigTab:Button({
                 if SelectedAutoConfig == name then SelectedAutoConfig = "" end
                 if LoadedConfigName == name then LoadedConfigName = "" end
                 if AutoConfigName == name then AutoConfigName = "" end
-                saveConfigPrefs(); refreshConfigDropdown(); updateAutoLoadLabel(); notify("Config deleted", name)
+                saveConfigPrefs(); refreshConfigDropdown(); refreshAutoLoadStatusText(); notify("Config deleted", name)
             end
         else
             notify("Config not found", "Select a config first")
@@ -6534,11 +6533,11 @@ ConfigTab:Button({
     end,
 })
 
-AutoLoadLabel = ConfigTab:Paragraph({ Title = "Auto Load Config: None" })
+env.StimmyAutoLoadLabel = ConfigTab:Paragraph({ Title = "Auto Load Config: None" })
 env.RefreshStimmyConfigDropdown = refreshConfigDropdown
-env.UpdateStimmyAutoLoadLabel = updateAutoLoadLabel
+env.UpdateStimmyAutoLoadLabel = refreshAutoLoadStatusText
 env.StimmyConfigDropdown = ConfigDropdown
-updateAutoLoadLabel()
+refreshAutoLoadStatusText()
 end)()
 
 local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings" })
