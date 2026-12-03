@@ -1108,8 +1108,21 @@ local function foodTerrainLoop(force, info)
         local bestP, bd
         local now = tick()
         for _, p in ipairs(pts) do
-            local s = skip[grassKey(p)]
-            if not (s and s > now) then
+            local k = grassKey(p)
+            local s = skip[k]
+            local blocked = s and s > now
+            -- A depleted patch stays remembered, but is checked against the
+            -- live terrain whenever target selection runs. Re-enable it as
+            -- soon as grass actually exists there again; no respawn timer.
+            if s == math.huge then
+                if grassGround(p.X, p.Z, p.Y + 8) then
+                    skip[k] = nil
+                    blocked = false
+                else
+                    blocked = true
+                end
+            end
+            if not blocked then
                 local standPoint = findClearGroundStandPoint(p, standOff, 9, true)
                 if standPoint then
                     local d = (standPoint - from).Magnitude
@@ -1146,7 +1159,9 @@ local function foodTerrainLoop(force, info)
                 and not grassGround(curGrassPoint.X, curGrassPoint.Z, curGrassPoint.Y + 8)
             local lost = promptLost and tick() - promptLost > 2
             if patchGone or lost or tick() - lastProgress > Config.StallTime then
-                if curKey then skip[curKey] = tick() + (patchGone and 900 or 60) end
+                if curKey then
+                    skip[curKey] = patchGone and math.huge or (tick() + 60)
+                end
                 stopHold()
                 atSpot, curKey, curGrassPoint, promptLost = false, nil, nil, nil
                 if patchGone then setStatus("grass depleted, finding another patch") end
