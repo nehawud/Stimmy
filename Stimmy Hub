@@ -1187,7 +1187,8 @@ local function foodTerrainLoop(force, info)
     do
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hum and GrassMats[hum.FloorMaterial] and promptOn("Food", true) then
+        if hum and GrassMats[hum.FloorMaterial] and promptOn("Food", true)
+            and not isInsideTreeDangerZone(root.Position) then
             startHold(root.Position)
             atSpot = true
             best, lastProgress = readStat("Food") or 0, tick()
@@ -1929,6 +1930,7 @@ local function nearestGrassVector(from)
     local best, bestDistance
     local function consider(pos)
         if typeof(pos) ~= "Vector3" then return end
+        if isInsideTreeDangerZone(pos) then return end
         local distance = (pos - from).Magnitude
         if not bestDistance or distance < bestDistance then best, bestDistance = pos, distance end
     end
