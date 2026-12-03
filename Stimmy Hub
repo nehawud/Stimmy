@@ -732,6 +732,53 @@ local function groundY(x, z, refY)
     return y
 end
 
+-- Avoid choosing refill positions directly beneath solid tree canopies or
+-- other low overhead geometry. This prevents the character being held under
+-- a canopy and then carried into the ground on the next tween.
+local function hasLowOverhead(pos, standOff)
+    local character = LocalPlayer.Character
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { character }
+    params.IgnoreWater = true
+    params.RespectCanCollide = true
+
+    local clearance = math.clamp((standOff or Config.HeightOffset) + 5, 9, 18)
+    local origin = pos + Vector3.new(0, 1.5, 0)
+    local hit = workspace:Raycast(origin, Vector3.new(0, clearance, 0), params)
+    return hit ~= nil
+end
+
+local function findClearGroundStandPoint(basePos, standOff, maxRadius, requireGrass, sourcePos, maxSourceDistance)
+    local function test(x, z)
+        local ground, material = groundInfo(x, z, basePos.Y)
+        if not ground or (requireGrass and material ~= Enum.Material.Grass) then return nil end
+        local candidateGround = Vector3.new(x, ground, z)
+        if sourcePos and maxSourceDistance then
+            local flatDistance = Vector3.new(x - sourcePos.X, 0, z - sourcePos.Z).Magnitude
+            if flatDistance > maxSourceDistance then return nil end
+        end
+        local standPosition = candidateGround + Vector3.new(0, standOff, 0)
+        if hasLowOverhead(standPosition, standOff) then return nil end
+        return standPosition
+    end
+
+    local direct = test(basePos.X, basePos.Z)
+    if direct then return direct end
+
+    local step = 3
+    for radius = step, maxRadius, step do
+        for angle = 0, 315, 45 do
+            local radians = math.rad(angle)
+            local candidate = test(
+                basePos.X + math.cos(radians) * radius,
+                basePos.Z + math.sin(radians) * radius
+            )
+            if candidate then return candidate end
+        end
+    end
+    return nil
+end
 
 -- Shoreline/grass approach always uses the shared tween movement function.
 local function moveToShore(targetPos, ignoreCancel)
@@ -1057,8 +1104,11 @@ local function foodTerrainLoop(force, info)
         for _, p in ipairs(pts) do
             local s = skip[grassKey(p)]
             if not (s and s > now) then
-                local d = (p - from).Magnitude
-                if not bd or d < bd then bestP, bd = p, d end
+                local standPoint = findClearGroundStandPoint(p, standOff, 9, true)
+                if standPoint then
+                    local d = (standPoint - from).Magnitude
+                    if not bd or d < bd then bestP, bd = standPoint, d end
+                end
             end
         end
         return bestP
@@ -1103,11 +1153,10 @@ local function foodTerrainLoop(force, info)
                 return "no working grass spot found", false
             end
             curKey = grassKey(p)
-            local gp = grassGround(p.X, p.Z, p.Y)
-            if not gp then
+            local target = findClearGroundStandPoint(p, standOff, 9, true)
+            if not target then
                 skip[curKey] = tick() + 120
             else
-                local target = gp + Vector3.new(0, standOff, 0)
                 setStatus(string.format("going to grass (%.0f studs)", (target - r.Position).Magnitude))
                 State.Searching = false
                 refreshNoclip()
@@ -1826,8 +1875,8 @@ local function nearestGrassVector(from)
         local ok, grassPoints = pcall(scanTerrainGrass, from)
         if ok then
             for _, point in ipairs(grassPoints) do
-                local ground = grassGround(point.X, point.Z, point.Y)
-                if ground then consider(ground + Vector3.new(0, standOff, 0)) end
+                local safePoint = findClearGroundStandPoint(point, standOff, 9, true)
+                if safePoint then consider(safePoint) end
             end
         end
     end
@@ -1994,7 +2043,13 @@ local function foodCarcassLoop(force, info)
             stopHold()
             return "no carcasses found in loaded map", false
         else
-            local goal = target.pos + Vector3.new(0, standOff, 0)
+            local goal = findClearGroundStandPoint(target.pos, standOff, 9, false, target.pos, 8)
+            if not goal then
+                skipped[target.inst] = true
+                setStatus("carcass is under low overhead geometry; checking another")
+                task.wait(0.1)
+                continue
+            end
             setStatus(string.format("going to carcass (%.0f studs)", targetDistance))
             stopHold()
             State.Searching = false
