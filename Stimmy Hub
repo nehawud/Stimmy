@@ -80,7 +80,7 @@ local Config = {
 local State = {
     Drinking = false, Eating = false,
     Busy = false, Cancel = false, InCycle = false,
-    ReturnBack = true, NoclipMove = true, MovementNoclip = false,
+    ReturnBack = true, NoclipMove = true, MovementNoclip = false, TravelNoclip = false,
     Searching = false, ReturnFood = false, GoingHome = false, CurrentKind = nil,
     RespawnRecovering = false,
 }
@@ -311,7 +311,7 @@ local noclipCharacterConn = LocalPlayer.CharacterAdded:Connect(function(char)
 end)
 
 local function refreshNoclip()
-    setNoclip(State.MovementNoclip or (State.NoclipMove and State.InCycle
+    setNoclip(State.TravelNoclip or State.MovementNoclip or (State.NoclipMove and State.InCycle
         and not State.Searching))
 end
 
@@ -6700,6 +6700,16 @@ end)()
     })
     local travelRunning = false
     local travelCancelRequested = false
+
+    TravelTab:Toggle({
+        Title = "Noclip",
+        Value = false,
+        Flag = "TravelNoclipOn",
+        Callback = function(value)
+            State.TravelNoclip = value == true
+            refreshNoclip()
+        end,
+    })
 
     TravelTab:Button({
         Title = "Travel",
