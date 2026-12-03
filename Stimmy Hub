@@ -749,7 +749,11 @@ local function moveToShore(targetPos, ignoreCancel, acceptPromptKind)
     setNoclip(false)
     local ok, arrived = pcall(function()
         return moveToDirect(targetPos, ignoreCancel, function()
-            return acceptPromptKind ~= nil and promptOn(acceptPromptKind, true)
+            local currentRoot = getRoot()
+            if not currentRoot then return false end
+            if acceptPromptKind and promptOn(acceptPromptKind, true) then return true end
+            local offset = currentRoot.Position - targetPos
+            return Vector3.new(offset.X, 0, offset.Z).Magnitude < 1.25
         end, nil, false)
     end)
     return ok and arrived == true
@@ -926,8 +930,10 @@ local function foodPromptLoop(force, info)
             end
         else
             if holding then
-                -- grass eaten and gone: search outward from here again
+                -- The eat prompt disappeared: release the source immediately and
+                -- stop showing the eating status while looking for another patch.
                 leave()
+                setStatus("searching for grass")
                 gen = makeGen(root.Position)
             end
 
@@ -2109,28 +2115,16 @@ local function runCycle(kind, force)
             if diet == "Carnivore" then
                 finalMsg = foodCarcassLoop(force, info)
                 return
-            elseif diet == "Omnivore" and Config.FoodMode == "Terrain Grass" then
-                -- Omnivores try grass first; carcasses are only a fallback.
-                local msg, fallback = foodTerrainLoop(force, info)
-                if not fallback and msg ~= "no working grass spot found" then
-                    finalMsg = msg
-                    return
-                end
+            end
+            -- Restore the older prompt-driven grass search. The newer terrain
+            -- voxel targeting is currently unreliable on this map and can leave
+            -- the character reporting "eating grass" without a live eat prompt.
+            finalMsg = foodPromptLoop(force, info)
+            if diet == "Omnivore" and finalMsg == "no grass found within search radius" then
                 setStatus("grass unavailable, searching for carcasses")
                 finalMsg = foodCarcassLoop(force, info)
-                return
-            elseif Config.FoodMode == "Terrain Grass" then
-                local msg, fallback = foodTerrainLoop(force, info)
-                if not fallback then
-                    finalMsg = msg
-                    return
-                end
-                setStatus(msg .. ", using prompt search")
             end
-            if Config.FoodMode == "Prompt Search" or Config.FoodMode == "Terrain Grass" then
-                finalMsg = foodPromptLoop(force, info)
-                return
-            end
+            return
         end
         if kind == "Water" and Config.WaterMode == "Shoreline" then
             finalMsg = waterShoreLoop(force, info)
@@ -7504,6 +7498,177 @@ env.stimmyScope22 = nil
 
 end
 stimmySettingsTabScope()
+
+-- ================= FARM DIAGNOSTICS =================
+-- Bounded capture of outgoing remote calls plus farm/prompt/character state changes.
+-- This scope is intentionally isolated to avoid consuming the main Luau register frame.
+env.StimmyFarmDiagnosticsScope = function()
+    local DiagTab = Window:Tab({ Title = "Farm Diagnostics", Icon = "activity" })
+    hook(DiagTab)
+
+    local active = false
+    local hookInstalled = false
+    local oldNamecall
+    local events = {}
+    local maxEvents = 500
+    local lastSnapshot = nil
+    local DiagLabel = DiagTab:Paragraph({ Title = "Capture: Off | Events: 0" })
+
+    local function logEvent(message)
+        if not active then return end
+        if #events >= maxEvents then table.remove(events, 1) end
+        events[#events + 1] = string.format("[%.2f] %s", tick(), tostring(message))
+    end
+
+    local function describe(value)
+        local kind = typeof(value)
+        if kind == "Instance" then
+            local ok, path = pcall(function() return value:GetFullName() end)
+            return ok and (value.ClassName .. ":" .. path) or ("Instance:" .. value.Name)
+        elseif kind == "Vector3" then
+            return string.format("Vector3(%.2f, %.2f, %.2f)", value.X, value.Y, value.Z)
+        elseif kind == "CFrame" then
+            local p = value.Position
+            return string.format("CFrame(%.2f, %.2f, %.2f)", p.X, p.Y, p.Z)
+        elseif kind == "table" then
+            local parts, count = {}, 0
+            for k, v in pairs(value) do
+                count += 1
+                if count > 5 then parts[#parts + 1] = "..." break end
+                parts[#parts + 1] = tostring(k) .. "=" .. tostring(v)
+            end
+            return "{" .. table.concat(parts, ",") .. "}"
+        end
+        return tostring(value)
+    end
+
+    local function installRemoteHook()
+        if hookInstalled then return true end
+        if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
+            logEvent("REMOTE HOOK unavailable: executor does not expose hookmetamethod/getnamecallmethod")
+            return false
+        end
+        local handler = function(self, ...)
+            local method = getnamecallmethod()
+            if active and (method == "FireServer" or method == "InvokeServer") then
+                local isRemote = false
+                pcall(function()
+                    isRemote = self:IsA("RemoteEvent") or self:IsA("RemoteFunction")
+                end)
+                if isRemote then
+                    local args = { ... }
+                    local shown = {}
+                    for i = 1, math.min(#args, 6) do
+                        shown[#shown + 1] = describe(args[i])
+                    end
+                    local caller = "unknown"
+                    if type(checkcaller) == "function" then
+                        local ok, result = pcall(checkcaller)
+                        if ok then caller = result and "executor" or "game" end
+                    end
+                    logEvent(string.format("REMOTE %s %s [%s] args=(%s)",
+                        method, tostring(self.Name), caller, table.concat(shown, ", ")))
+                end
+            end
+            return oldNamecall(self, ...)
+        end
+        local wrapped = type(newcclosure) == "function" and newcclosure(handler) or handler
+        local ok, previous = pcall(hookmetamethod, game, "__namecall", wrapped)
+        if not ok or type(previous) ~= "function" then
+            logEvent("REMOTE HOOK failed: " .. tostring(previous))
+            return false
+        end
+        oldNamecall = previous
+        hookInstalled = true
+        logEvent("REMOTE HOOK installed")
+        return true
+    end
+
+    local function snapshot()
+        local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+        local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+        local promptText = "?"
+        local promptOnNow = false
+        pcall(function()
+            local on, txt = promptState()
+            promptOnNow = on == true
+            promptText = tostring(txt or "")
+        end)
+        local pos = root and root.Position
+        return table.concat({
+            "busy=" .. tostring(State.Busy),
+            "kind=" .. tostring(State.CurrentKind),
+            "searching=" .. tostring(State.Searching),
+            "status=" .. tostring(Status),
+            "water=" .. tostring(readStat("Water")),
+            "food=" .. tostring(readStat("Food")),
+            "prompt=" .. tostring(promptOnNow) .. ":" .. promptText,
+            "hum=" .. tostring(hum and hum:GetState()),
+            "floor=" .. tostring(hum and hum.FloorMaterial),
+            "pos=" .. (pos and string.format("%d,%d,%d", math.floor(pos.X), math.floor(pos.Y), math.floor(pos.Z)) or "?"),
+        }, " | ")
+    end
+
+    DiagTab:Button({
+        Title = "Start Capture",
+        Callback = function()
+            if not installRemoteHook() then
+                setLabel(DiagLabel, "Capture: unavailable (see copied log if any)")
+                return
+            end
+            active = true
+            lastSnapshot = nil
+            logEvent("===== CAPTURE STARTED =====")
+            setLabel(DiagLabel, "Capture: ON | Events: " .. tostring(#events))
+        end,
+    })
+    DiagTab:Button({
+        Title = "Stop Capture",
+        Callback = function()
+            logEvent("===== CAPTURE STOPPED =====")
+            active = false
+            setLabel(DiagLabel, "Capture: Off | Events: " .. tostring(#events))
+        end,
+    })
+    DiagTab:Button({
+        Title = "Copy Log",
+        Callback = function()
+            local payload = table.concat(events, "\n")
+            if type(setclipboard) == "function" then
+                local ok = pcall(setclipboard, payload)
+                if ok then notify("Diagnostics", "Log copied") else notify("Diagnostics", "Clipboard copy failed") end
+            elseif type(toclipboard) == "function" then
+                local ok = pcall(toclipboard, payload)
+                if ok then notify("Diagnostics", "Log copied") else notify("Diagnostics", "Clipboard copy failed") end
+            else
+                notify("Diagnostics", "Executor clipboard function unavailable")
+            end
+        end,
+    })
+    DiagTab:Button({
+        Title = "Clear Log",
+        Callback = function()
+            events = {}
+            lastSnapshot = nil
+            setLabel(DiagLabel, "Capture: " .. (active and "ON" or "Off") .. " | Events: 0")
+        end,
+    })
+
+    task.spawn(function()
+        while alive do
+            if active then
+                local ok, current = pcall(snapshot)
+                if ok and current ~= lastSnapshot then
+                    logEvent("STATE " .. current)
+                    lastSnapshot = current
+                end
+                setLabel(DiagLabel, "Capture: ON | Events: " .. tostring(#events))
+            end
+            task.wait(0.2)
+        end
+    end)
+end
+env.StimmyFarmDiagnosticsScope()
 
 -- open the first tab
 pcall(function() Window:SelectTab(1) end)
