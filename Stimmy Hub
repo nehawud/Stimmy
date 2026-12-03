@@ -10,6 +10,7 @@ local WindUI = loadstring(game:HttpGet('https://raw.githubusercontent.com/jonath
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
+local PathfindingService = game:GetService("PathfindingService")
 local CS = game:GetService("CollectionService")
 local UIS = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
@@ -740,9 +741,11 @@ end
 -- root reaches the calculated ground-level stand point.
 local function moveToShore(targetPos, ignoreCancel, acceptDrinkPrompt)
     local root = getRoot()
-    if not root then return false end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not root or not hum then return false end
 
-    local animalName = LocalPlayer.Character and LocalPlayer.Character:GetAttribute("AnimalName")
+    local animalName = char:GetAttribute("AnimalName")
     local requestedSpeed = math.max(1, Config.TweenSpeed)
     local tuneRecord
     if Config.AutoTuneTweenSpeed and type(animalName) == "string" and animalName ~= "" then
@@ -754,65 +757,78 @@ local function moveToShore(targetPos, ignoreCancel, acceptDrinkPrompt)
         tuneRecord.speed = math.clamp(tuneRecord.speed, 1, requestedSpeed)
     end
     local speed = tuneRecord and tuneRecord.speed or requestedSpeed
-    local sawInterruption = false
+    local oldWalkSpeed = hum.WalkSpeed
+    hum.WalkSpeed = speed
 
-    -- Smoothly interpolate short CFrame segments. This avoids ground raycasts
-    -- under trees and avoids TweenService ownership conflicts on the root part.
-    while alive do
+    -- Use physical Humanoid movement along a computed route. CFrame writes
+    -- bypass collision, so shoreline travel must never move the root directly.
+    local path = PathfindingService:CreatePath()
+    local ok = pcall(function()
+        path:ComputeAsync(root.Position, targetPos)
+    end)
+    if not ok or path.Status ~= Enum.PathStatus.Success then
+        hum.WalkSpeed = oldWalkSpeed
+        return false
+    end
+
+    local waypoints = path:GetWaypoints()
+    local interrupted = false
+    for _, waypoint in ipairs(waypoints) do
         if State.UnderMapRecovering or (State.Cancel and not ignoreCancel) then
-            return false
+            interrupted = true
+            break
         end
         if acceptDrinkPrompt and promptOn("Water", true) then
+            hum.WalkSpeed = oldWalkSpeed
             return true
         end
 
         root = getRoot()
-        if not root then return false end
-        local startCFrame = root.CFrame
-        local delta = targetPos - startCFrame.Position
-        local distance = delta.Magnitude
-        if distance < 0.65 then
-            if tuneRecord and not sawInterruption then
-                tuneRecord.speed = math.min(requestedSpeed, speed * 1.05)
-            end
-            return true
+        char = LocalPlayer.Character
+        hum = char and char:FindFirstChildOfClass("Humanoid")
+        if not root or not hum then interrupted = true; break end
+        hum.WalkSpeed = speed
+        if waypoint.Action == Enum.PathWaypointAction.Jump then
+            hum.Jump = true
         end
+        hum:MoveTo(waypoint.Position)
 
-        local segmentDistance = math.min(distance, 8)
-        local nextPosition = startCFrame.Position + delta.Unit * segmentDistance
-        local goalCFrame = CFrame.new(nextPosition) * (startCFrame - startCFrame.Position)
-        local duration = math.max(0.06, segmentDistance / math.max(speed, 1))
-        local elapsed = 0
-        local segmentDone = false
-
-        while alive and not segmentDone do
+        local distance = (root.Position - waypoint.Position).Magnitude
+        local deadline = tick() + math.max(3, distance / math.max(speed, 1) * 2 + 2)
+        while alive and tick() < deadline do
             if State.UnderMapRecovering or (State.Cancel and not ignoreCancel) then
-                return false
-            end
-            if acceptDrinkPrompt and promptOn("Water", true) then
-                return true
-            end
-
-            local currentRoot = getRoot()
-            if not currentRoot then return false end
-            if currentRoot ~= root then
-                sawInterruption = true
+                interrupted = true
                 break
             end
-
-            local dt = RunService.Heartbeat:Wait()
-            elapsed += dt
-            local alpha = math.clamp(elapsed / duration, 0, 1)
-            currentRoot.CFrame = startCFrame:Lerp(goalCFrame, alpha)
-            currentRoot.AssemblyLinearVelocity = Vector3.zero
-            if alpha >= 1 then
-                segmentDone = true
+            if acceptDrinkPrompt and promptOn("Water", true) then
+                hum:MoveTo(root.Position)
+                hum.WalkSpeed = oldWalkSpeed
+                return true
             end
+            root = getRoot()
+            if not root then interrupted = true; break end
+            if (root.Position - waypoint.Position).Magnitude <= 3 then break end
+            RunService.Heartbeat:Wait()
+        end
+        if interrupted then break end
+        root = getRoot()
+        if not root or (root.Position - waypoint.Position).Magnitude > 3 then
+            interrupted = true
+            break
         end
     end
-    return false
-end
 
+    root = getRoot()
+    local arrived = root ~= nil and (root.Position - targetPos).Magnitude <= 4
+    if hum and hum.Parent then
+        hum:MoveTo(root and root.Position or targetPos)
+        hum.WalkSpeed = oldWalkSpeed
+    end
+    if arrived and tuneRecord and not interrupted then
+        tuneRecord.speed = math.min(requestedSpeed, speed * 1.05)
+    end
+    return arrived and not interrupted
+end
 -- lazy expanding-ring search: nearest spots first, then further out
 local function newGen(center, maxR)
     return { c = center, r = Config.SearchStep, i = 0, n = nil, maxR = maxR, k = 0 }
