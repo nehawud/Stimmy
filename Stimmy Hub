@@ -6603,6 +6603,7 @@ applyConfigMinKey = function(name) return setMinKey(name) end
 
 MinKeyLabel = MenuTab:Paragraph({ Title = "Minimize key: RightAlt" })
 
+;(function() -- Keep Quick Binds visibility UI in its own register frame.
 MenuTab:Dropdown({
     Title = "Hide Quick Binds",
     Values = {
@@ -6647,7 +6648,9 @@ MenuTab:Dropdown({
         if applyQuickBindVisibility then applyQuickBindVisibility() end
     end,
 })
+end)()
 
+;(function() -- Keep minimize-key button callbacks in their own register frame.
 MenuTab:Button({
     Title = "Change Minimize Key (then press a key)",
     Callback = function()
@@ -6655,9 +6658,9 @@ MenuTab:Button({
         notify("Press a key", "Press the new minimize key (Esc cancels)")
     end,
 })
+end)()
 
-
-
+;(function() -- Keep keyboard input listener in its own register frame.
 env.StimmyKeyConn = UIS.InputBegan:Connect(function(input, gp)
     if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
     if QuickBindCapturing then return end
@@ -6673,6 +6676,7 @@ env.StimmyKeyConn = UIS.InputBegan:Connect(function(input, gp)
     if gp then return end -- typing in a text box etc.
     if input.KeyCode == MinKey then toggleWindow() end
 end)
+end)()
 end)()
 
 -- ================= TAB 2: SETTINGS =================
