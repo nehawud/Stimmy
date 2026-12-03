@@ -1102,7 +1102,7 @@ local function foodTerrainLoop(force, info)
 
     local skip = {}
     local best, lastProgress, promptLost = 0, tick(), nil
-    local atSpot, curKey = false, nil
+    local atSpot, curKey, curGrassPoint = false, nil, nil
 
     local function pickTarget(from)
         local bestP, bd
@@ -1127,7 +1127,7 @@ local function foodTerrainLoop(force, info)
         if hum and GrassMats[hum.FloorMaterial] and promptOn("Food", true)
             then
             startHold(root.Position)
-            atSpot = true
+            atSpot, curGrassPoint = true, root.Position
             best, lastProgress = readStat("Food") or 0, tick()
             setStatus("eating grass")
         end
@@ -1142,11 +1142,14 @@ local function foodTerrainLoop(force, info)
         if atSpot then
             if v > best + 0.1 then best, lastProgress = v, tick() end
             if promptOn("Food", true) then promptLost = nil else promptLost = promptLost or tick() end
+            local patchGone = curGrassPoint
+                and not grassGround(curGrassPoint.X, curGrassPoint.Z, curGrassPoint.Y + 8)
             local lost = promptLost and tick() - promptLost > 2
-            if lost or tick() - lastProgress > Config.StallTime then
+            if patchGone or lost or tick() - lastProgress > Config.StallTime then
                 if curKey then skip[curKey] = tick() + 60 end
                 stopHold()
-                atSpot, curKey, promptLost = false, nil, nil
+                atSpot, curKey, curGrassPoint, promptLost = false, nil, nil, nil
+                if patchGone then setStatus("grass depleted, finding another patch") end
             else
                 if canFire("Food") then fireSafe(info.fire) end
                 task.wait(Config.FireInterval)
@@ -1183,7 +1186,7 @@ local function foodTerrainLoop(force, info)
                         task.wait(0.1)
                     end
                     if promptOn("Food", true) then
-                        atSpot, promptLost = true, nil
+                        atSpot, promptLost, curGrassPoint = true, nil, p
                         best, lastProgress = readStat("Food") or v, tick()
                         LastFood = target
                         setStatus("eating grass")
