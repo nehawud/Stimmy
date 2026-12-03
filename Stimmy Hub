@@ -1007,8 +1007,8 @@ end
 -- confirms there really is grass terrain under (x, z) and returns the exact surface point
 local function grassGround(x, z, refY)
     local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { LocalPlayer.Character }
+    params.FilterType = Enum.RaycastFilterType.Include
+    params.FilterDescendantsInstances = { workspace.Terrain }
     local res = workspace:Raycast(Vector3.new(x, refY + 20, z), Vector3.new(0, -40, 0), params)
     if res and GrassMats[res.Material] then return res.Position end
     return nil
@@ -1098,11 +1098,14 @@ local function foodTerrainLoop(force, info)
                 end
             end
             if not blocked then
-                local standPoint = findClearGroundStandPoint(p, standOff, 9, true)
-                if standPoint then
-                    local d = (standPoint - from).Magnitude
-                    if not bd or d < bd then bestP, bd = standPoint, d end
-                end
+                -- scanTerrainGrass stores the CENTER of the top Grass voxel.
+                -- Its exposed surface is 2 studs above that center. Build the
+                -- stand point from the voxel itself instead of a general raycast:
+                -- tree trunks/canopies can otherwise hide the terrain from the ray
+                -- and make every valid grass patch look unusable.
+                local standPoint = Vector3.new(p.X, p.Y + 2 + standOff, p.Z)
+                local d = (standPoint - from).Magnitude
+                if not bd or d < bd then bestP, bd = standPoint, d end
             end
         end
         return bestP
@@ -5289,6 +5292,7 @@ hook(Tab)
 
 local WaterLabel  = Tab:Paragraph({ Title = "Water: ..." })
 local FoodLabel   = Tab:Paragraph({ Title = "Food: ..." })
+local StatusLabel = Tab:Paragraph({ Title = "Status: Idle" })
 
 local DrinkToggle, EatToggle
 
@@ -6091,6 +6095,7 @@ task.spawn(function()
             local w, f = readStat("Water"), readStat("Food")
             setLabel(WaterLabel, "Water: " .. (w and string.format("%.1f%%", w) or "can't read"))
             setLabel(FoodLabel, "Food: " .. (f and string.format("%.1f%%", f) or "can't read"))
+            setLabel(StatusLabel, "Status: " .. Status)
         end)
     end
 end)
