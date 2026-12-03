@@ -6273,16 +6273,8 @@ end)() -- End isolated Movement tab function
     local LocationAliases = currentPlaceConfig and currentPlaceConfig.LocationAliases or {}
     local resolvedLocations = currentPlaceConfig and currentPlaceConfig.ResolvedLocations or {}
     local selectedLocation = LocationNames[1]
-    local locationStatus = TravelTab:Paragraph({
-        Title = currentPlaceConfig
-            and ("Place ID: " .. tostring(currentPlaceId) .. " | Selected location: " .. tostring(selectedLocation))
-            or ("Place ID: " .. tostring(currentPlaceId) .. " | No destinations configured for this place yet."),
-    })
 
     ;(function() -- Isolate destination selection UI and its callbacks.
-    local function vectorText(pos)
-        return string.format("%.2f, %.2f, %.2f", pos.X, pos.Y, pos.Z)
-    end
     TravelTab:Section({ Title = "Destinations" })
     local LocationDropdown = TravelTab:Dropdown({
         Title = "Choose a Location",
@@ -6293,12 +6285,9 @@ end)() -- End isolated Movement tab function
             local chosen = type(value) == "table" and (value.Title or value.Name or value[1]) or value
             if type(chosen) == "string" and LocationAliases[chosen] then
                 selectedLocation = chosen
-                local found = resolvedLocations[chosen]
-                pcall(function() locationStatus:SetTitle("Place ID: " .. tostring(currentPlaceId) .. " | Selected location: " .. chosen .. (found and (" | " .. vectorText(found.position)) or " | Coordinates unavailable.")) end)
             end
         end,
     })
-    TravelTab:Section({ Title = "Travel Controls" })
     TravelTab:Slider({
         Title = "Travel Tween Speed",
         Step = 1,
@@ -6331,7 +6320,7 @@ end)() -- End isolated Movement tab function
             if travelRunning then notify("Travel", "A trip is already in progress. Use Stop Travel to cancel it."); return end
             local destination = resolvedLocations[selectedLocation]
             if not currentPlaceConfig then
-                notify("Place not configured", "Copy Current Place ID and send it so its destinations can be added.")
+                notify("Place not configured", "No destinations are configured for this place yet.")
                 return
             end
             if not destination then notify("Location unavailable", "Choose a destination configured for this place."); return end
