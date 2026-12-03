@@ -6741,74 +6741,6 @@ SettingsTab:Toggle({
     Callback = function(v) Config.FaceWater = v end,
 })
 
-SettingsTab:Toggle({
-    Title = "Also Tilt Down Toward The Water Surface (off = only turn left/right)",
-    Value = false,
-    Flag = "TiltToWater",
-    Callback = function(v) Config.TiltToWater = v end,
-})
-
-SettingsTab:Slider({
-    Title = "Flat-Water Maps: Studs To Stand Past The Waterline (negative = on land)",
-    Step = 0.5,
-    Value = { Min = -3, Max = 4, Default = Config.PlaneShoreOffset },
-    Flag = "PlaneShoreOffset",
-    Callback = function(v) Config.PlaneShoreOffset = v end,
-})
-
-SettingsTab:Button({
-    Title = "Unstick: Go To Nearest Shore (use if you're stuck in water / under the map)",
-    Callback = function() task.spawn(rescueToShore) end,
-})
-
-SettingsTab:Toggle({
-    Title = "Prefer Main Water Part (falls back to other water if it fails)",
-    Value = Config.MainWaterOnly,
-    Flag = "MainWaterOnly",
-    Callback = function(v)
-        Config.MainWaterOnly = v
-        Cache.Water.t = 0
-    end,
-})
-
-local WaterNameBox = SettingsTab:Input({
-    Title = "Main Water Part Name (exact name, blank = auto: lowest big water part)",
-    Value = Config.WaterName,
-    Placeholder = "e.g. MainWaterPart",
-    Flag = "WaterName",
-    Callback = function(text)
-        Config.WaterName = tostring(text or ""):match("^%s*(.-)%s*$")
-        Cache.Water.t = 0
-    end,
-})
-
-SettingsTab:Button({
-    Title = "Set Main Water Part From Here (stand where you can drink)",
-    Callback = function()
-        local root = getRoot()
-        if not root then return end
-        local params = OverlapParams.new()
-        params.FilterType = Enum.RaycastFilterType.Exclude
-        params.FilterDescendantsInstances = { LocalPlayer.Character }
-        local best, bestScore
-        for _, p in ipairs(workspace:GetPartBoundsInRadius(root.Position, 12, params)) do
-            if not p:IsA("Terrain") then
-                local score = p.Size.X * p.Size.Z
-                if p.Material == Enum.Material.Water then score = score * 1000 end
-                if not bestScore or score > bestScore then best, bestScore = p, score end
-            end
-        end
-        if not best then
-            notify("Not found", "No part near you. Stand right at the water, then try again.")
-            return
-        end
-        Config.WaterName = best.Name
-        pcall(function() WaterNameBox:Set(best.Name) end)
-        Cache.Water.t = 0
-        notify("Main water set", best.Name)
-    end,
-})
-
 -- Separate quick-bind overlay. It follows the main window's visibility.
 ;(function()
 local function setupQuickBindOverlay()
@@ -7118,37 +7050,6 @@ SettingsTab:Input({
     Placeholder = "200",
     Flag = "SearchRadius",
     Callback = function(text) Config.SearchRadius = parseSize(text, 10, 9999, Config.SearchRadius) end,
-})
-
-SettingsTab:Slider({
-    Title = "Search Step (studs, smaller = more thorough)",
-    Step = 1,
-    Value = { Min = 3, Max = 12, Default = Config.SearchStep },
-    Flag = "SearchStep",
-    Callback = function(v) Config.SearchStep = v end,
-})
-
-SettingsTab:Slider({
-    Title = "Search Speed (studs/sec, slower = catches prompt)",
-    Step = 5,
-    Value = { Min = 10, Max = 150, Default = Config.SearchSpeed },
-    Flag = "SearchSpeed",
-    Callback = function(v) Config.SearchSpeed = v end,
-})
-
-SettingsTab:Slider({
-    Title = "Pause At Each Search Point (sec)",
-    Step = 0.05,
-    Value = { Min = 0, Max = 1, Default = Config.SearchDwell },
-    Flag = "SearchDwell",
-    Callback = function(v) Config.SearchDwell = v end,
-})
-
-SettingsTab:Toggle({
-    Title = "Detect Grass By Eating (probe, in addition to the prompt)",
-    Value = Config.ProbeEat,
-    Flag = "ProbeEat",
-    Callback = function(v) Config.ProbeEat = v end,
 })
 
 SettingsTab:Toggle({
