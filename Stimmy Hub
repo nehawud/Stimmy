@@ -7106,10 +7106,13 @@ stimmyScope14()
 
 
 
+-- Keep SettingsTab and all dependent controls in one register frame.
+local function stimmySettingsTabScope()
 local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings" })
 hook(SettingsTab)
 
 -- ================= TAB 3: MENU (minimize key) =================
+local function stimmyMenuTabScope()
 WindowOpen = true
 local MenuTab = Window:Tab({ Title = "Menu", Icon = "menu" })
 hook(MenuTab)
@@ -7247,6 +7250,8 @@ end
 stimmyScope19()
 end
 stimmyScope16()
+end
+stimmyMenuTabScope()
 
 -- ================= TAB 2: SETTINGS =================
 local function stimmyScope20() -- Isolate refill and water settings controls.
@@ -7656,6 +7661,9 @@ stimmyScope22()
 
 
 
+
+end
+stimmySettingsTabScope()
 
 -- open the first tab
 pcall(function() Window:SelectTab(1) end)
