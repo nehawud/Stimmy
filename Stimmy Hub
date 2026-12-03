@@ -82,7 +82,7 @@ local State = {
     Busy = false, Cancel = false, InCycle = false,
     ReturnBack = true, NoclipMove = true, MovementNoclip = false, TravelNoclip = false,
     Searching = false, ReturnFood = false, GoingHome = false, CurrentKind = nil,
-    RespawnRecovering = false, UnderMapRecovering = false, WaterTravelNoclip = false,
+    RespawnRecovering = false, UnderMapRecovering = false,
 }
 
 local Spots = { Water = {}, Food = {} }                 -- learned spots {pos = Vector3}
@@ -321,7 +321,7 @@ local function setNoclip(on)
         bindNoclipCharacter(LocalPlayer.Character)
         if not noclipConn then
             noclipConn = RunService.Heartbeat:Connect(function()
-                if not noclipOn or tick() - lastNoclipCheck < 0.05 then return end
+                if not noclipOn or tick() - lastNoclipCheck < 0.35 then return end
                 lastNoclipCheck = tick()
                 local char = LocalPlayer.Character
                 if not char then return end
@@ -343,8 +343,8 @@ local noclipCharacterConn = LocalPlayer.CharacterAdded:Connect(function(char)
 end)
 
 local function refreshNoclip()
-    setNoclip(State.TravelNoclip or State.MovementNoclip or State.WaterTravelNoclip
-        or (State.NoclipMove and State.InCycle and not State.Searching and not State.UnderMapRecovering))
+    setNoclip(State.TravelNoclip or State.MovementNoclip or (State.NoclipMove and State.InCycle
+        and not State.Searching and not State.UnderMapRecovering))
 end
 
 local holdConn
@@ -375,7 +375,7 @@ end
 -- remains the upper limit, so Auto Tune never exceeds the user's chosen setting.
 local AutoTweenSpeeds = {}
 
-local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
+local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, followGround)
     local root = getRoot()
     if not root then return false end
 
@@ -394,6 +394,17 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
     end
 
     local spd = autoTune and tuneRecord.speed or requestedSpeed
+    local groundStandOff
+    if followGround then
+        local char = LocalPlayer.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local initialGround = groundY(root.Position.X, root.Position.Z, root.Position.Y)
+        if initialGround then
+            groundStandOff = root.Position.Y - initialGround
+        elseif hum then
+            groundStandOff = hum.HipHeight + root.Size.Y / 2
+        end
+    end
     local startDistance = (root.Position - targetPos).Magnitude
     local t0 = tick()
     local deadline = t0 + startDistance / spd * 2 + 5
@@ -421,7 +432,21 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
         if tick() > deadline then return false end
         local dt = RunService.Heartbeat:Wait()
         local step = math.min(dist, spd * dt)
-        root.CFrame = root.CFrame + delta.Unit * step
+        if followGround and groundStandOff then
+            local flatDelta = Vector3.new(delta.X, 0, delta.Z)
+            local flatStep = math.min(flatDelta.Magnitude, spd * dt)
+            local nextX, nextZ = root.Position.X, root.Position.Z
+            if flatDelta.Magnitude > 0.001 then
+                nextX += flatDelta.Unit.X * flatStep
+                nextZ += flatDelta.Unit.Z * flatStep
+            end
+            local nextGround = groundY(nextX, nextZ, root.Position.Y)
+            local nextY = nextGround and (nextGround + groundStandOff)
+                or (root.Position.Y + delta.Y / math.max(dist, 0.001) * step)
+            root.CFrame = CFrame.new(nextX, nextY, nextZ) * (root.CFrame - root.CFrame.Position)
+        else
+            root.CFrame = root.CFrame + delta.Unit * step
+        end
         root.AssemblyLinearVelocity = Vector3.zero
 
         if autoTune then
@@ -451,8 +476,8 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
     return false
 end
 
-local function moveTo(targetPos, ignoreCancel, stopWhen, speed)
-    return moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
+local function moveTo(targetPos, ignoreCancel, stopWhen, speed, followGround)
+    return moveToDirect(targetPos, ignoreCancel, stopWhen, speed, followGround)
 end
 
 -- remembers where you stood on the ground before a water farm took you to the water,
@@ -721,7 +746,7 @@ local function moveToShore(targetPos, ignoreCancel, acceptDrinkPrompt)
         local offset = currentRoot.Position - targetPos
         local horizontal = Vector3.new(offset.X, 0, offset.Z).Magnitude
         return horizontal < 1.25 and math.abs(offset.Y) < 3.5
-    end)
+    end, nil, true)
 end
 
 -- lazy expanding-ring search: nearest spots first, then further out
@@ -1638,14 +1663,9 @@ local function waterShoreLoop(force, info)
             end
             local target = gp + Vector3.new(0, standOff, 0)
             setStatus(string.format("going to the shore (%.0f studs)", (target - r.Position).Magnitude))
-            -- Force collision bypass during the shoreline approach, even if the
-            -- optional farm-noclip setting is changed. Tree/canopy collisions can
-            -- otherwise push the character below the terrain while the root is tweened.
             State.Searching = false
-            State.WaterTravelNoclip = true
             refreshNoclip()
             local arrived = moveToShore(target)
-            State.WaterTravelNoclip = false
             State.Searching = true
             refreshNoclip()
             if State.Cancel or not alive then stopHold(); return "stopped" end
@@ -2218,7 +2238,6 @@ local function runCycle(kind, force)
     end)
 
     stopHold()
-    State.WaterTravelNoclip = false
     State.Busy, State.InCycle, State.Searching = false, false, false
     State.CurrentKind, State.Cancel = nil, false
     refreshNoclip()
