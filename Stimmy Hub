@@ -739,16 +739,89 @@ end
 -- characters under canopy/tree geometry can reach the prompt before their
 -- root reaches the calculated ground-level stand point.
 local function moveToShore(targetPos, ignoreCancel, acceptDrinkPrompt)
-    return moveTo(targetPos, ignoreCancel, function()
+    local root = getRoot()
+    if not root then return false end
+
+    local TweenService = game:GetService("TweenService")
+    local animalName = LocalPlayer.Character and LocalPlayer.Character:GetAttribute("AnimalName")
+    local requestedSpeed = math.max(1, Config.TweenSpeed)
+    local tuneRecord
+    if Config.AutoTuneTweenSpeed and type(animalName) == "string" and animalName ~= "" then
+        tuneRecord = AutoTweenSpeeds[animalName]
+        if not tuneRecord then
+            tuneRecord = { speed = requestedSpeed }
+            AutoTweenSpeeds[animalName] = tuneRecord
+        end
+        tuneRecord.speed = math.clamp(tuneRecord.speed, 1, requestedSpeed)
+    end
+    local speed = tuneRecord and tuneRecord.speed or requestedSpeed
+    local sawInterruption = false
+
+    -- Use short linear CFrame tweens for the shoreline trip. Do not raycast
+    -- beneath the character here: under tree canopies those rays can hit
+    -- branches/trunks and incorrectly pull the character toward that height.
+    while alive do
+        if State.UnderMapRecovering or (State.Cancel and not ignoreCancel) then
+            return false
+        end
         if acceptDrinkPrompt and promptOn("Water", true) then
             return true
         end
-        local currentRoot = getRoot()
-        if not currentRoot then return false end
-        local offset = currentRoot.Position - targetPos
-        local horizontal = Vector3.new(offset.X, 0, offset.Z).Magnitude
-        return horizontal < 1.25 and math.abs(offset.Y) < 3.5
-    end, nil, true)
+
+        root = getRoot()
+        if not root then return false end
+        local delta = targetPos - root.Position
+        local distance = delta.Magnitude
+        if distance < 0.65 then
+            if tuneRecord and not sawInterruption then
+                tuneRecord.speed = math.min(requestedSpeed, speed * 1.05)
+            end
+            return true
+        end
+
+        local segmentDistance = math.min(distance, 8)
+        local nextPosition = root.Position + delta.Unit * segmentDistance
+        local duration = math.max(0.06, segmentDistance / speed)
+        local goal = CFrame.new(nextPosition) * (root.CFrame - root.CFrame.Position)
+        local tween = TweenService:Create(
+            root,
+            TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
+            { CFrame = goal }
+        )
+        tween:Play()
+
+        local completed = false
+        while alive and not completed do
+            if State.UnderMapRecovering or (State.Cancel and not ignoreCancel) then
+                tween:Cancel()
+                return false
+            end
+            if acceptDrinkPrompt and promptOn("Water", true) then
+                tween:Cancel()
+                return true
+            end
+            local currentRoot = getRoot()
+            if not currentRoot or currentRoot ~= root then
+                tween:Cancel()
+                sawInterruption = true
+                break
+            end
+            local playback = tween.PlaybackState
+            if playback == Enum.PlaybackState.Completed then
+                completed = true
+            elseif playback == Enum.PlaybackState.Cancelled then
+                sawInterruption = true
+                break
+            end
+            RunService.Heartbeat:Wait()
+        end
+        if not completed and getRoot() == root then
+            tween:Cancel()
+            sawInterruption = true
+            task.wait()
+        end
+    end
+    return false
 end
 
 -- lazy expanding-ring search: nearest spots first, then further out
