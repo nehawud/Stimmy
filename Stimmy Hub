@@ -190,13 +190,13 @@ local function fireSafe(fn)
     end)
 end
 
--- Water always has priority over food. A water cycle never yields to hunger;
--- an active food cycle yields as soon as thirst drops below full.
+-- Water takes priority when thirst crosses the configured refill threshold.
+-- Once a water cycle starts, its own completion check keeps it running to 100%.
 local function shouldYield(kind)
     if kind == "Water" or not State.Drinking then return false end
     if kind ~= "Food" then return false end
     local water = readStat("Water")
-    return water ~= nil and water < 100
+    return water ~= nil and water < Config.RefillStart
 end
 
 -- ================= "CLICK E TO EAT/DRINK" PROMPT =================
@@ -2007,10 +2007,10 @@ end
 local function runCycle(kind, force)
     -- Flamingos only use drinking; their drink action fills both bars.
     if kind == "Food" and isFlamingo() then return end
-    -- Do not allow a direct food-cycle start to bypass thirst priority.
+    -- Do not allow a direct food-cycle start to bypass the configured thirst threshold.
     if kind == "Food" and State.Drinking then
         local water = readStat("Water")
-        if water ~= nil and water < 100 then return end
+        if water ~= nil and water < Config.RefillStart then return end
     end
     -- Never consume a refill cycle while the player is between characters or
     -- before the new animal has finished loading. The scheduler will retry.
@@ -2319,9 +2319,9 @@ task.spawn(function()
             and not State.Busy and not State.GoingHome
             and (State.Eating or State.Drinking) and isAutoFarmReady() then
             local w, f = readStat("Water"), readStat("Food")
-            local flamingoNeedsDrink = isFlamingo() and f ~= nil and f < 100
+            local flamingoNeedsDrink = isFlamingo() and f ~= nil and f < Config.RefillStart
             local waterNeedsDrink = State.Drinking and w ~= nil
-                and (w < 100 or flamingoNeedsDrink)
+                and (w < Config.RefillStart or flamingoNeedsDrink)
             local foodNeedsEat = State.Eating and not isFlamingo()
                 and f ~= nil and f < Config.RefillStart and tick() > Cooldown.Food
             if waterNeedsDrink then
