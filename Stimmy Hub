@@ -4605,8 +4605,8 @@ end
 
 -- ================= TAB: VISUALS (ESP) =================
 local VisualsCleanup
-do
-    local VisualsTab = Window:Tab({ Title = "Visuals", Icon = "eye" })
+(function()
+    local VisualsTab = Window:Tab({ Title: "Visuals", Icon: "eye" })
     hook(VisualsTab)
 
     local HAS_DRAWING = type(Drawing) == "table" and type(Drawing.new) == "function"
@@ -5307,7 +5307,7 @@ do
         if espKeyConn then espKeyConn:Disconnect() end
         if camConn then camConn:Disconnect() end
     end
-end
+end)()
 
 -- ================= WEATHER & TIME EFFECTS =================
 -- Keep these connections separate so they can be cleanly stopped on rerun.
