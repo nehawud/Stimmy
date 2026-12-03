@@ -821,6 +821,7 @@ local function findClearGroundStandPoint(basePos, standOff, maxRadius, requireGr
         local ground, material = groundInfo(x, z, basePos.Y)
         if not ground or (requireGrass and material ~= Enum.Material.Grass) then return nil end
         local candidateGround = Vector3.new(x, ground, z)
+        if requireGrass and treeFootprintAt(candidateGround, 8) then return nil end
         if sourcePos and maxSourceDistance then
             local flatDistance = Vector3.new(x - sourcePos.X, 0, z - sourcePos.Z).Magnitude
             if flatDistance > maxSourceDistance then return nil end
@@ -1867,7 +1868,7 @@ end
 local function nearestGrassVector(from)
     local best, bestDistance
     local function consider(pos)
-        if typeof(pos) ~= "Vector3" then return end
+        if typeof(pos) ~= "Vector3" or treeFootprintAt(pos, 8) then return end
         local distance = (pos - from).Magnitude
         if not bestDistance or distance < bestDistance then best, bestDistance = pos, distance end
     end
