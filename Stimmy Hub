@@ -6422,6 +6422,7 @@ FPSTab:Toggle({
 })
 
 -- ================= TAB 4: CONFIG =================
+;(function()
 local ConfigTab = Window:Tab({ Title = "Config", Icon = "user" })
 hook(ConfigTab)
 
@@ -6533,8 +6534,15 @@ ConfigTab:Button({
     end,
 })
 
-AutoLoadLabel = ConfigTab:Paragraph({ Title = "Auto Load Config: None" })
+local AutoLoadLabel = ConfigTab:Paragraph({ Title = "Auto Load Config: None" })
+local function updateAutoLoadLabel()
+    setLabel(AutoLoadLabel, "Auto Load Config: " .. (AutoConfigName ~= "" and AutoConfigName or "None"))
+end
+env.RefreshStimmyConfigDropdown = refreshConfigDropdown
+env.UpdateStimmyAutoLoadLabel = updateAutoLoadLabel
+env.StimmyConfigDropdown = ConfigDropdown
 updateAutoLoadLabel()
+end)()
 
 local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings" })
 hook(SettingsTab)
@@ -7167,12 +7175,12 @@ task.spawn(function()
     task.wait(1)
     loadConfigPrefs()
     loadServerSafeLists()
-    refreshConfigDropdown()
+    if env.RefreshStimmyConfigDropdown then env.RefreshStimmyConfigDropdown() end
     if AutoConfigName ~= "" then
         SelectedAutoConfig = AutoConfigName
-        pcall(function() ConfigDropdown:Select(SelectedAutoConfig) end)
+        pcall(function() env.StimmyConfigDropdown:Select(SelectedAutoConfig) end)
     elseif SelectedAutoConfig ~= "" then
-        pcall(function() ConfigDropdown:Select(SelectedAutoConfig) end)
+        pcall(function() env.StimmyConfigDropdown:Select(SelectedAutoConfig) end)
     end
     ConfigReady = true
     if AutoConfigName ~= "" then
@@ -7182,7 +7190,7 @@ task.spawn(function()
             notify("Auto Load failed", AutoConfigName .. " is missing or unreadable")
         end
     end
-    updateAutoLoadLabel()
+    if env.UpdateStimmyAutoLoadLabel then env.UpdateStimmyAutoLoadLabel() end
 end)
 
 -- ================= CLEANUP (for re-running the script) =================
