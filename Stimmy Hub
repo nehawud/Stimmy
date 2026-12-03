@@ -849,16 +849,29 @@ local function findClearGroundStandPoint(basePos, standOff, maxRadius, requireGr
     return nil
 end
 
--- Shoreline/grass approach always uses the shared tween movement function.
+-- Shoreline movement must never treat horizontal proximity as arrival when
+-- the character has been pushed below the ground by a tree/bush collision.
+-- The second return value tells the caller to recover immediately and retry.
 local function moveToShore(targetPos, ignoreCancel)
-    -- Vertical displacement can happen when a tree canopy presses the character
-    -- down. Treat arrival as horizontal proximity so the shoreline is still usable.
-    return moveTo(targetPos, ignoreCancel, function()
+    local displaced = false
+    local moved = moveTo(targetPos, ignoreCancel, function()
         local currentRoot = getRoot()
         if not currentRoot then return false end
+        local ground = groundY(
+            currentRoot.Position.X,
+            currentRoot.Position.Z,
+            currentRoot.Position.Y + 12
+        )
+        if ground and ground > currentRoot.Position.Y + 2.5 then
+            displaced = true
+            return true -- interrupt the active tween immediately
+        end
         local offset = currentRoot.Position - targetPos
-        return Vector3.new(offset.X, 0, offset.Z).Magnitude < 1.25
+        local horizontal = Vector3.new(offset.X, 0, offset.Z).Magnitude
+        return horizontal < 1.25 and math.abs(offset.Y) < 3.5
     end)
+    if displaced then return false, true end
+    return moved, false
 end
 
 -- lazy expanding-ring search: nearest spots first, then further out
@@ -1630,7 +1643,10 @@ local function findShoreTarget(from, skip)
         end
         if #cells > 0 then
             local rows = {}
-            for _, c in ipairs(cells) do rows[#rows + 1] = { c, (c - from).Magnitude } end
+            for _, c in ipairs(cells) do
+                local dx, dz = c.X - from.X, c.Z - from.Z
+                rows[#rows + 1] = { c, math.sqrt(dx * dx + dz * dz) }
+            end
             table.sort(rows, function(a, b) return a[2] < b[2] end)
             local now = tick()
             for i, row in ipairs(rows) do
@@ -1845,16 +1861,73 @@ local function waterShoreLoop(force, info)
             setStatus(string.format("going to the shore (%.0f studs)", (target - r.Position).Magnitude))
             State.Searching = false
             refreshNoclip()
-            local arrived = moveToShore(target)
+            local arrived, displaced = moveToShore(target)
             State.Searching = true
             refreshNoclip()
             if State.Cancel or not alive then stopHold(); return "stopped" end
-            if not arrived then
-                skip[key] = tick() + 120
+
+            if displaced then
+                -- A tree/bush has pushed the character underground. Do not blacklist
+                -- this shoreline or count it as a failed drinking spot. Cancel movement,
+                -- find nearby clear ground, pop out immediately, then retry this same
+                -- destination instead of rescanning the entire map.
+                stopHold()
+                State.UnderMapRecovering = true
+                refreshNoclip()
+                local buriedRoot = getRoot()
+                local recovered = false
+                if buriedRoot then
+                    local recoveryBase = Vector3.new(
+                        buriedRoot.Position.X,
+                        buriedRoot.Position.Y + 12,
+                        buriedRoot.Position.Z
+                    )
+                    local safePosition = findClearGroundStandPoint(
+                        recoveryBase, standOff, 24, false
+                    )
+                    if safePosition then
+                        buriedRoot.CFrame = CFrame.new(safePosition)
+                            * (buriedRoot.CFrame - buriedRoot.CFrame.Position)
+                        buriedRoot.AssemblyLinearVelocity = Vector3.zero
+                        buriedRoot.AssemblyAngularVelocity = Vector3.zero
+                        recovered = true
+                    end
+                end
+                State.UnderMapRecovering = false
+                refreshNoclip()
+                if recovered then
+                    fails = 0
+                    setStatus("tree/bush collision - recovered, retrying shoreline")
+                    task.wait(0.05)
+                    continue
+                end
+                -- If the local area has no safe landing point, search around the
+                -- already selected shore rather than burning the same failed attempt.
+                local safeNearShore = findClearGroundStandPoint(
+                    target + Vector3.new(0, 12, 0), standOff, 24, false
+                )
+                if safeNearShore then
+                    local currentRoot = getRoot()
+                    if currentRoot then
+                        currentRoot.CFrame = CFrame.new(safeNearShore)
+                            * (currentRoot.CFrame - currentRoot.CFrame.Position)
+                        currentRoot.AssemblyLinearVelocity = Vector3.zero
+                        currentRoot.AssemblyAngularVelocity = Vector3.zero
+                    end
+                    fails = 0
+                    setStatus("recovered near shoreline - retrying")
+                    task.wait(0.05)
+                    continue
+                end
+                setStatus("underground - searching for clear recovery ground")
+                task.wait(0.15)
+                continue
+            elseif not arrived then
+                skip[key] = tick() + 12
                 fails += 1
             else
-                -- Keep the character at its actual arrival height. If a tree pushed it
-                -- downward during the tween, don't snap it back into the canopy/ground.
+                -- Only accept arrival at the intended height; moveToShore validates
+                -- vertical alignment before allowing this drinking hold to begin.
                 local arrivedRoot = getRoot()
                 if arrivedRoot then target = arrivedRoot.Position end
                 -- the game cancels drinking unless you are looking at the water, so face the nearest water cell
