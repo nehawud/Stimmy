@@ -375,6 +375,8 @@ end
 -- remains the upper limit, so Auto Tune never exceeds the user's chosen setting.
 local AutoTweenSpeeds = {}
 
+local groundY
+
 local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, followGround)
     local root = getRoot()
     if not root then return false end
@@ -697,7 +699,7 @@ local function groundInfo(x, z, refY)
     return nil
 end
 
-local function groundY(x, z, refY)
+groundY = function(x, z, refY)
     local y = groundInfo(x, z, refY)
     return y
 end
