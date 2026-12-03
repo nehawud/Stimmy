@@ -751,16 +751,24 @@ local function refreshTreeZoneCache()
 
     local function addTree(inst)
         if not (inst:IsA("Model") or inst:IsA("BasePart")) then return end
-        if not inst.Name:lower():find("tree", 1, true) then return end
-        -- Prefer the outer named tree model; don't separately add its mesh parts.
+        local hasTreeName = inst.Name:lower():find("tree", 1, true) ~= nil
         local parent = inst.Parent
+        local containingModel
         while parent and parent ~= mapAssets do
-            if (parent:IsA("Model") or parent:IsA("BasePart"))
-                and parent.Name:lower():find("tree", 1, true) then
-                return
+            if parent:IsA("Model") and not containingModel then
+                containingModel = parent
+            end
+            if parent.Name:lower():find("tree", 1, true) then
+                hasTreeName = true
+                -- A named tree model already represents its complete geometry.
+                if parent:IsA("Model") or parent:IsA("BasePart") then return end
             end
             parent = parent.Parent
         end
+        if not hasTreeName then return end
+        -- When a tree folder contains unnamed mesh parts, prefer their model
+        -- container so its complete bounding box is used only once.
+        if inst:IsA("BasePart") and containingModel then return end
 
         local ok, cf, size = pcall(function()
             if inst:IsA("Model") then
