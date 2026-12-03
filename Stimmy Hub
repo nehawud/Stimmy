@@ -1166,10 +1166,11 @@ local function foodTerrainLoop(force, info)
                 return "no working grass spot found in refreshed scan", false
             end
             curKey = grassKey(p)
-            local target = findClearGroundStandPoint(p, standOff, 9, true)
-            if not target then
-                skip[curKey] = tick() + 120
-            else
+            -- pickTarget already returns the exact stand position above the top
+            -- Grass voxel. Do not raycast it a second time: that ray can hit a
+            -- tree first and incorrectly reject the grass we just selected.
+            local target = p
+            do
                 setStatus(string.format("going to grass (%.0f studs)", (target - r.Position).Magnitude))
                 State.Searching = false
                 refreshNoclip()
