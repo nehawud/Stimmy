@@ -826,24 +826,12 @@ local function foodPromptLoop(force, info)
     local function searchMove(p)
         local r = getRoot()
         if not r then return end
-        local origin = r.Position
         local gy = groundY(p.X, p.Z, r.Position.Y)
         local y = gy and (gy + standOff) or r.Position.Y
-        local target = Vector3.new(p.X, y, p.Z)
         local flat = Vector3.new(p.X - r.Position.X, 0, p.Z - r.Position.Z).Magnitude
         local spd = flat > Config.SearchStep * 3 and Config.TweenSpeed or Config.SearchSpeed
-        moveTo(target, false, promptNow, spd)
-
-        if promptNow() then
-            local faceRoot = getRoot()
-            local direction = Vector3.new(target.X - origin.X, 0, target.Z - origin.Z)
-            if faceRoot and direction.Magnitude > 0.05 and alive and not State.Cancel then
-                faceRoot.CFrame = CFrame.lookAt(faceRoot.Position, faceRoot.Position + direction.Unit)
-                faceRoot.AssemblyAngularVelocity = Vector3.zero
-            end
-            return
-        end
-        if not alive or State.Cancel then return end
+        moveTo(Vector3.new(p.X, y, p.Z), false, promptNow, spd)
+        if promptNow() or not alive or State.Cancel then return end
 
         local r2 = getRoot()
         if not r2 then return end
@@ -865,8 +853,6 @@ local function foodPromptLoop(force, info)
         stopHold()
     end
 
-    local candidateBase, candidateSince = nil, 0
-
     while active() do
         local v = readStat("Food")
         if not v then leave(); return "can't read food stat" end
@@ -875,7 +861,7 @@ local function foodPromptLoop(force, info)
         root = getRoot()
 
         if promptNow() or tick() - probeHit < 2 then
-            -- Original prompt-driven eating flow.
+            -- prompt is showing (or the probe worked): stop moving and eat
             if not holding then
                 holding = true
                 startHold(root.Position)
