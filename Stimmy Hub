@@ -6585,6 +6585,7 @@ Values.SetStreamProof = function(enabled)
     end
 end
 
+;(function() -- Isolate Quick Binds menu controls and key handling from the main register frame.
 -- ---- minimize key (default Right Alt) ----
 local MinKey = Enum.KeyCode.RightAlt
 local capturingKey = false
@@ -6672,6 +6673,7 @@ env.StimmyKeyConn = UIS.InputBegan:Connect(function(input, gp)
     if gp then return end -- typing in a text box etc.
     if input.KeyCode == MinKey then toggleWindow() end
 end)
+end)()
 
 -- ================= TAB 2: SETTINGS =================
 SettingsTab:Section({ Title = "Refill" })
