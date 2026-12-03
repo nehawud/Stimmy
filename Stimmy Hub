@@ -673,11 +673,15 @@ local function findClearGroundStandPoint(basePos, standOff, maxRadius, requireGr
     return nil
 end
 
--- Move directly toward the selected point. If the tween fails to make it
--- there (for example, the character gets pinned into terrain), try one direct
--- reposition to the already-selected ground point instead of tree detection.
-local function moveToShore(targetPos, ignoreCancel)
+-- Move toward the selected shore point. During the initial approach,
+-- the live Drink prompt is also a valid arrival signal: tall animals and
+-- characters under canopy/tree geometry can reach the prompt before their
+-- root reaches the calculated ground-level stand point.
+local function moveToShore(targetPos, ignoreCancel, acceptDrinkPrompt)
     return moveTo(targetPos, ignoreCancel, function()
+        if acceptDrinkPrompt and promptOn("Water", true) then
+            return true
+        end
         local currentRoot = getRoot()
         if not currentRoot then return false end
         local offset = currentRoot.Position - targetPos
@@ -1054,7 +1058,7 @@ local function foodTerrainLoop(force, info)
                 setStatus(string.format("going to grass (%.0f studs)", (target - r.Position).Magnitude))
                 State.Searching = false
                 refreshNoclip()
-                local arrived = moveToShore(target)
+                local arrived = moveToShore(target, false, true)
                 State.Searching = true
                 refreshNoclip()
                 if State.Cancel or not alive then stopHold(); return "stopped", false end
