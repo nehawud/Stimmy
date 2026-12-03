@@ -6265,6 +6265,7 @@ end)() -- End isolated Movement tab function
                 ["Shadowtail Creek"] = { position = Vector3.new(1034.95, 13.99, 574.50) },
                 ["Temple Ruins"] = { position = Vector3.new(2229.86, 57.45, 2046.04) },
             },
+        },
     }
     local currentPlaceId = game.PlaceId
     local currentPlaceConfig = PlaceDestinationSets[currentPlaceId]
