@@ -260,6 +260,169 @@ local function getRoot()
     return char and char:FindFirstChild("HumanoidRootPart")
 end
 
+-- ================= TREE-AWARE MOVEMENT =================
+-- Only inspect actual tree assets under workspace.MapAssets. Foliage/plants
+-- without "tree" in their name are deliberately ignored.
+local PathfindingService = game:GetService("PathfindingService")
+local TreeBounds, TreeBoundsUpdated = {}, 0
+
+local function refreshTreeBounds()
+    if tick() - TreeBoundsUpdated < 8 then return end
+    TreeBoundsUpdated = tick()
+    local mapAssets = workspace:FindFirstChild("MapAssets")
+    local nextBounds, seen = {}, {}
+    if not mapAssets then TreeBounds = nextBounds; return end
+
+    local function addTree(inst)
+        if seen[inst] or not (inst:IsA("Model") or inst:IsA("BasePart")) then return end
+        seen[inst] = true
+        local ok, cf, size = pcall(function()
+            if inst:IsA("Model") then return inst:GetBoundingBox() end
+            return inst.CFrame, inst.Size
+        end)
+        if not ok or not cf or not size then return end
+        nextBounds[#nextBounds + 1] = {
+            instance = inst,
+            minX = cf.Position.X - size.X / 2,
+            maxX = cf.Position.X + size.X / 2,
+            minY = cf.Position.Y - size.Y / 2,
+            maxY = cf.Position.Y + size.Y / 2,
+            minZ = cf.Position.Z - size.Z / 2,
+            maxZ = cf.Position.Z + size.Z / 2,
+            center = cf.Position,
+        }
+    end
+
+    for _, folder in ipairs(mapAssets:GetDescendants()) do
+        local folderName = folder.Name:lower()
+        if folder:IsA("Folder") and (folderName == "bananatrees" or folderName == "palmtrees") then
+            for _, child in ipairs(folder:GetChildren()) do
+                addTree(child)
+            end
+        elseif folder.Name:lower():find("tree", 1, true)
+            and (folder:IsA("Model") or folder:IsA("BasePart")) then
+            local parent = folder.Parent
+            local coveredByTreeModel = false
+            while parent and parent ~= mapAssets do
+                if parent:IsA("Model") and parent.Name:lower():find("tree", 1, true) then
+                    coveredByTreeModel = true
+                    break
+                end
+                parent = parent.Parent
+            end
+            if not coveredByTreeModel then addTree(folder) end
+        end
+    end
+    TreeBounds = nextBounds
+end
+
+local function treeFootprintAt(pos, margin)
+    refreshTreeBounds()
+    margin = margin or 7
+    for _, tree in ipairs(TreeBounds) do
+        if pos.X >= tree.minX - margin and pos.X <= tree.maxX + margin
+            and pos.Z >= tree.minZ - margin and pos.Z <= tree.maxZ + margin then
+            return tree
+        end
+    end
+    return nil
+end
+
+local function underTreeAt(pos, margin)
+    local tree = treeFootprintAt(pos, margin)
+    return tree and pos.Y <= tree.maxY + 5 and pos.Y >= tree.minY - 10, tree
+end
+
+local function walkOutFromTree()
+    local root = getRoot()
+    local char = LocalPlayer.Character
+    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+    if not root or not humanoid then return false end
+    local inside, tree = underTreeAt(root.Position, 5)
+    if not inside or not tree then return true end
+
+    local wasSearching = State.Searching
+    State.Searching = true -- disable farm noclip so Humanoid pathfinding can walk normally
+    refreshNoclip()
+    local directions = {
+        Vector3.new(1, 0, 0), Vector3.new(-1, 0, 0),
+        Vector3.new(0, 0, 1), Vector3.new(0, 0, -1),
+        Vector3.new(1, 0, 1).Unit, Vector3.new(-1, 0, 1).Unit,
+        Vector3.new(1, 0, -1).Unit, Vector3.new(-1, 0, -1).Unit,
+    }
+    local candidates = {}
+    for _, dir in ipairs(directions) do
+        local edgeX = dir.X >= 0 and tree.maxX or tree.minX
+        local edgeZ = dir.Z >= 0 and tree.maxZ or tree.minZ
+        local distanceX = math.abs(dir.X) > 0.1 and math.abs((edgeX - tree.center.X) / dir.X) or 0
+        local distanceZ = math.abs(dir.Z) > 0.1 and math.abs((edgeZ - tree.center.Z) / dir.Z) or 0
+        local edgeDistance = math.max(distanceX, distanceZ)
+        local point = tree.center + dir * (edgeDistance + 12)
+        candidates[#candidates + 1] = Vector3.new(point.X, root.Position.Y, point.Z)
+    end
+    table.sort(candidates, function(a, b)
+        return (a - root.Position).Magnitude < (b - root.Position).Magnitude
+    end)
+
+    local success = false
+    for _, candidate in ipairs(candidates) do
+        if not alive or State.Cancel or not root.Parent then break end
+        if not treeFootprintAt(candidate, 7) then
+            local rayParams = RaycastParams.new()
+            rayParams.FilterType = Enum.RaycastFilterType.Exclude
+            rayParams.FilterDescendantsInstances = { char, tree.instance }
+            local ground = workspace:Raycast(
+                Vector3.new(candidate.X, root.Position.Y + 100, candidate.Z),
+                Vector3.new(0, -250, 0), rayParams
+            )
+            if ground and ground.Material ~= Enum.Material.Water then
+                local goal = Vector3.new(candidate.X,
+                    ground.Position.Y + humanoid.HipHeight + root.Size.Y / 2, candidate.Z)
+                local path = PathfindingService:CreatePath({
+                    AgentRadius = math.max(2, root.Size.X / 2),
+                    AgentHeight = math.max(5, root.Size.Y + humanoid.HipHeight),
+                    AgentCanJump = true,
+                    WaypointSpacing = 4,
+                })
+                local computed = pcall(function() path:ComputeAsync(root.Position, goal) end)
+                if computed and path.Status == Enum.PathStatus.Success then
+                    local waypoints = path:GetWaypoints()
+                    local routeOK = #waypoints > 0
+                    for _, waypoint in ipairs(waypoints) do
+                        if not alive or State.Cancel then routeOK = false; break end
+                        local currentRoot = getRoot()
+                        if not currentRoot then routeOK = false; break end
+                        if waypoint.Action == Enum.PathWaypointAction.Jump then
+                            humanoid.Jump = true
+                        end
+                        humanoid:MoveTo(waypoint.Position)
+                        local deadline = tick() + math.max(4, (waypoint.Position - currentRoot.Position).Magnitude
+                            / math.max(humanoid.WalkSpeed, 8) * 2 + 3)
+                        while alive and not State.Cancel do
+                            currentRoot = getRoot()
+                            if not currentRoot or (currentRoot.Position - waypoint.Position).Magnitude < 3 then break end
+                            if tick() > deadline then routeOK = false; break end
+                            RunService.Heartbeat:Wait()
+                        end
+                        if not routeOK then break end
+                    end
+                    local finalRoot = getRoot()
+                    if routeOK and finalRoot and not underTreeAt(finalRoot.Position, 5) then
+                        success = true
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    humanoid:MoveTo(root.Position)
+    State.Searching = wasSearching
+    refreshNoclip()
+    return success
+end
+
+
 
 local noclipOn, touched = false, {}
 local noclipConn, noclipDescendantConn
@@ -419,7 +582,17 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
     return false
 end
 
-local moveTo = moveToDirect
+local function moveTo(targetPos, ignoreCancel, stopWhen, speed)
+    local root = getRoot()
+    if root and underTreeAt(root.Position, 5) then
+        setStatus("walking out from under tree before tweening")
+        if not walkOutFromTree() then
+            setStatus("couldn't find a clear path out from under tree")
+            return false
+        end
+    end
+    return moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
+end
 
 -- remembers where you stood on the ground before a water farm took you to the water,
 -- so turning Auto Drink off can put you back above ground
@@ -1003,7 +1176,7 @@ local function foodTerrainLoop(force, info)
             local s = skip[grassKey(p)]
             if not (s and s > now) then
                 local standPoint = findClearGroundStandPoint(p, standOff, 9, true)
-                if standPoint then
+                if standPoint and not treeFootprintAt(p, 8) then
                     local d = (standPoint - from).Magnitude
                     if not bd or d < bd then bestP, bd = standPoint, d end
                 end
@@ -1016,7 +1189,8 @@ local function foodTerrainLoop(force, info)
     do
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hum and GrassMats[hum.FloorMaterial] and promptOn("Food", true) then
+        if hum and GrassMats[hum.FloorMaterial] and promptOn("Food", true)
+            and not treeFootprintAt(root.Position, 8) then
             startHold(root.Position)
             atSpot = true
             best, lastProgress = readStat("Food") or 0, tick()
@@ -1134,7 +1308,8 @@ local function shoreStandPoint(cell, skip, now)
             local a = k / 8 * 2 * math.pi
             local x, z = cell.X + math.cos(a) * rad, cell.Z + math.sin(a) * rad
             local key = grassKey(Vector3.new(x, 0, z))
-            if not (skip[key] and skip[key] > now) then
+            if not (skip[key] and skip[key] > now)
+                and not treeFootprintAt(Vector3.new(x, cell.Y, z), 8) then
                 local res = workspace:Raycast(Vector3.new(x, cell.Y + 8, z), Vector3.new(0, -24, 0), params)
                 if res and res.Material ~= Enum.Material.Water
                     and res.Position.Y > cell.Y - 2 and res.Position.Y < cell.Y + 3 then
@@ -1931,7 +2106,8 @@ local function foodCarcassLoop(force, info)
                                             local nearest, nearestDistance
                                             for _, point in ipairs(grassPoints) do
                                                 local distance = (point - afterRetreat.Position).Magnitude
-                                                if not nearestDistance or distance < nearestDistance then
+                                                if treeFootprintAt(point, 8) then distance = nil end
+                                                if distance and (not nearestDistance or distance < nearestDistance) then
                                                     nearest, nearestDistance = point, distance
                                                 end
                                             end
