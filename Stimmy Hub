@@ -6957,7 +6957,7 @@ end
 env.StimmyMiscTabScope()
 env.StimmyMiscTabScope = nil
 
-local env.StimmyToggleWindow
+-- Minimize callback is stored on env to avoid another main-chunk local register.
 local function stimmyScope13() -- Isolate FPS and Stream Proof tab controls.
 
 -- ================= TAB: FPS =================
