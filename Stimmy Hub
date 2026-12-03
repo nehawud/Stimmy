@@ -4604,7 +4604,7 @@ do
 end
 
 -- ================= TAB: VISUALS (ESP) =================
-local VisualsCleanup
+local VisualsCleanup = nil
 (function()
     local VisualsTab = Window:Tab({ Title: "Visuals", Icon: "eye" })
     hook(VisualsTab)
