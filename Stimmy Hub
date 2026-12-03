@@ -745,28 +745,10 @@ local function moveToShore(targetPos, ignoreCancel, acceptPromptKind)
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not root or not hum then return false end
 
-    local animalName = char:GetAttribute("AnimalName")
-    local requestedSpeed = math.max(1, Config.TweenSpeed)
-    local tuneRecord
-    if Config.AutoTuneTweenSpeed and type(animalName) == "string" and animalName ~= "" then
-        tuneRecord = AutoTweenSpeeds[animalName]
-        if not tuneRecord then
-            tuneRecord = { speed = requestedSpeed }
-            AutoTweenSpeeds[animalName] = tuneRecord
-        end
-        tuneRecord.speed = math.clamp(tuneRecord.speed, 1, requestedSpeed)
-    end
-    local speed = tuneRecord and tuneRecord.speed or requestedSpeed
-    local oldWalkSpeed = hum.WalkSpeed
-
-    -- This travel method relies on physical collisions and the support platform.
-    -- Disable farm noclip for the duration; the caller refreshes its requested
-    -- noclip state again after this function returns.
+    -- Keep farm movement on the original smooth CFrame tween path. The
+    -- temporary platform follows beneath the character during the whole trip.
     setNoclip(false)
 
-    -- Temporary invisible floor follows beneath the character for the entire
-    -- trip. Its height is held at the starting floor level so it can catch the
-    -- rig if terrain/tree geometry would otherwise pull it below the ground.
     local standOff = hum.HipHeight + root.Size.Y / 2
     local platformTopY = root.Position.Y - standOff
     local platform = Instance.new("Part")
@@ -790,90 +772,26 @@ local function moveToShore(targetPos, ignoreCancel, acceptPromptKind)
     end)
 
     local function cleanupTrip()
-        if platformConn then platformConn:Disconnect(); platformConn = nil end
-        if platform then platform:Destroy() end
-        local currentHum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-        if currentHum then
-            currentHum:MoveTo(getRoot() and getRoot().Position or targetPos)
-            currentHum.WalkSpeed = oldWalkSpeed
+        if platformConn then
+            platformConn:Disconnect()
+            platformConn = nil
+        end
+        if platform then
+            platform:Destroy()
+            platform = nil
         end
     end
 
-    hum.WalkSpeed = speed
-    local path = PathfindingService:CreatePath()
-    local pathOk = pcall(function()
-        path:ComputeAsync(root.Position, targetPos)
+    -- moveToDirect is Stimmy's existing tween-style movement routine. Use its
+    -- normal speed tuning/cancellation behavior, and stop early on the
+    -- relevant prompt (Food for grass, Water for shoreline).
+    local ok, arrived = pcall(function()
+        return moveToDirect(targetPos, ignoreCancel, function()
+            return acceptPromptKind ~= nil and promptOn(acceptPromptKind, true)
+        end)
     end)
-    local waypoints
-    if pathOk and path.Status == Enum.PathStatus.Success then
-        waypoints = path:GetWaypoints()
-    else
-        -- Shoreline/grass edge points can be outside Roblox's navmesh. Fall
-        -- back to normal collision-based Humanoid movement instead of failing.
-        waypoints = { { Position = targetPos, Action = Enum.PathWaypointAction.Walk } }
-    end
-
-    local interrupted = false
-    local reached = true
-    for _, waypoint in ipairs(waypoints) do
-        if State.UnderMapRecovering or (State.Cancel and not ignoreCancel) then
-            interrupted = true
-            reached = false
-            break
-        end
-        if acceptPromptKind and promptOn(acceptPromptKind, true) then
-            cleanupTrip()
-            return true
-        end
-
-        root = getRoot()
-        char = LocalPlayer.Character
-        hum = char and char:FindFirstChildOfClass("Humanoid")
-        if not root or not hum then
-            interrupted = true
-            reached = false
-            break
-        end
-        hum.WalkSpeed = speed
-        if waypoint.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
-        hum:MoveTo(waypoint.Position)
-
-        local distance = (root.Position - waypoint.Position).Magnitude
-        local deadline = tick() + math.max(5, distance / math.max(speed, 1) * 3 + 3)
-        while alive and tick() < deadline do
-            if State.UnderMapRecovering or (State.Cancel and not ignoreCancel) then
-                interrupted = true
-                reached = false
-                break
-            end
-            if acceptPromptKind and promptOn(acceptPromptKind, true) then
-                cleanupTrip()
-                return true
-            end
-            root = getRoot()
-            if not root then
-                interrupted = true
-                reached = false
-                break
-            end
-            if (root.Position - waypoint.Position).Magnitude <= 3 then break end
-            RunService.Heartbeat:Wait()
-        end
-        if interrupted then break end
-        root = getRoot()
-        if not root or (root.Position - waypoint.Position).Magnitude > 3 then
-            reached = false
-            break
-        end
-    end
-
-    root = getRoot()
-    local arrived = reached and root ~= nil and (root.Position - targetPos).Magnitude <= 4
     cleanupTrip()
-    if arrived and tuneRecord and not interrupted then
-        tuneRecord.speed = math.min(requestedSpeed, speed * 1.05)
-    end
-    return arrived and not interrupted
+    return ok and arrived == true
 end
 -- lazy expanding-ring search: nearest spots first, then further out
 local function newGen(center, maxR)
@@ -1787,7 +1705,7 @@ local function waterShoreLoop(force, info)
             setStatus(string.format("going to the shore (%.0f studs)", (target - r.Position).Magnitude))
             State.Searching = false
             refreshNoclip()
-            local arrived = moveToShore(target)
+            local arrived = moveToShore(target, false, "Water")
             State.Searching = true
             refreshNoclip()
             if State.Cancel or not alive then stopHold(); return "stopped" end
