@@ -343,7 +343,7 @@ end
 -- remains the upper limit, so Auto Tune never exceeds the user's chosen setting.
 local AutoTweenSpeeds = {}
 
-local function moveTo(targetPos, ignoreCancel, stopWhen, speed)
+local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
     local root = getRoot()
     if not root then return false end
 
@@ -418,6 +418,97 @@ local function moveTo(targetPos, ignoreCancel, stopWhen, speed)
     end
     return false
 end
+
+-- Route around solid obstacles before using the existing CFrame tween.
+-- Pathfinding is only requested when a multi-height raycast finds a blocker,
+-- so normal unobstructed farm movement keeps its existing behavior.
+local moveTo = (function()
+    local PathfindingService = game:GetService("PathfindingService")
+
+    local function segmentClear(fromPos, toPos, character)
+        local delta = toPos - fromPos
+        local distance = delta.Magnitude
+        if distance < 1 then return true end
+
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = { character }
+        params.IgnoreWater = true
+        params.RespectCanCollide = true
+
+        -- Check the lower body, torso, and upper body so wide trunks and
+        -- low branches are less likely to be missed.
+        local heights = { 0.5, 1.8, 3.2 }
+        for _, height in ipairs(heights) do
+            local origin = fromPos + Vector3.new(0, height, 0)
+            local result = workspace:Raycast(origin, delta, params)
+            -- Ignore a hit right at the destination (e.g. the food/water source).
+            if result and result.Distance < distance - 3 then
+                return false
+            end
+        end
+        return true
+    end
+
+    return function(targetPos, ignoreCancel, stopWhen, speed)
+        local root = getRoot()
+        local character = LocalPlayer.Character
+        if not root or not character then return false end
+
+        if segmentClear(root.Position, targetPos, character) then
+            return moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
+        end
+
+        -- Use the animal's approximate body dimensions so larger creatures
+        -- request wider clearance around tree trunks.
+        local extents = Vector3.new(4, 6, 4)
+        pcall(function()
+            extents = character:GetExtentsSize()
+        end)
+        local radius = math.clamp(math.max(extents.X, extents.Z) * 0.5, 2, 8)
+        local height = math.clamp(extents.Y, 4, 12)
+
+        local path
+        local ok = pcall(function()
+            path = PathfindingService:CreatePath({
+                AgentRadius = math.ceil(radius),
+                AgentHeight = math.ceil(height),
+                AgentCanJump = false,
+                AgentCanClimb = false,
+                WaypointSpacing = 5,
+            })
+            path:ComputeAsync(root.Position, targetPos)
+        end)
+
+        if not ok or not path or path.Status ~= Enum.PathStatus.Success then
+            return false
+        end
+
+        local waypoints = path:GetWaypoints()
+        if not waypoints or #waypoints < 2 then return false end
+
+        local previous = root.Position
+        for index = 2, #waypoints do
+            if not alive or State.UnderMapRecovering or (State.Cancel and not ignoreCancel) then
+                return false
+            end
+            if stopWhen and stopWhen() then return true end
+
+            local waypoint = waypoints[index]
+            local nextPosition = waypoint.Position
+            if not segmentClear(previous, nextPosition, character) then
+                -- Do not force the animal through a tree if the generated
+                -- route is still obstructed; let the caller retry another source.
+                return false
+            end
+            if not moveToDirect(nextPosition, ignoreCancel, stopWhen, speed) then
+                return false
+            end
+            previous = nextPosition
+        end
+        return true
+    end
+end)()
 
 -- remembers where you stood on the ground before a water farm took you to the water,
 -- so turning Auto Drink off can put you back above ground
