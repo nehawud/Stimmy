@@ -878,6 +878,8 @@ local function foodPromptLoop(force, info)
         stopHold()
     end
 
+    local candidateBase, candidateSince = nil, 0
+
     while active() do
         local v = readStat("Food")
         if not v then leave(); return "can't read food stat" end
@@ -885,10 +887,12 @@ local function foodPromptLoop(force, info)
         if not force and shouldYield("Food") then leave(); return "paused food, water is low" end
         root = getRoot()
 
-        if promptNow() or tick() - probeHit < 2 then
-            -- prompt is showing (or the probe worked): stop moving and eat
+        local promptActive = promptNow()
+        if holding or tick() - probeHit < 2 then
+            -- Only call it eating after the food stat actually increases.
             if not holding then
                 holding = true
+                candidateBase, candidateSince = nil, 0
                 startHold(root.Position)
                 LastFood = root.Position
                 best, lastProgress = v, tick()
@@ -909,7 +913,26 @@ local function foodPromptLoop(force, info)
                 if canFire("Food") then fireSafe(info.fire) end
                 task.wait(Config.FireInterval)
             end
+        elseif promptActive then
+            -- A nearby prompt is only a candidate. Some objects show an Eat prompt
+            -- without being edible; don't hold position or report eating until food rises.
+            if not candidateBase then
+                candidateBase, candidateSince = v, tick()
+            end
+            if v > candidateBase + 0.1 then
+                probeHit = tick()
+                candidateBase, candidateSince = nil, 0
+            elseif tick() - candidateSince < 1.5 then
+                if canFire("Food") then fireSafe(info.fire) end
+                task.wait(Config.FireInterval)
+            else
+                candidateBase, candidateSince = nil, 0
+                ignoreUntil = tick() + 0.75
+                leave()
+                gen = makeGen(root.Position)
+            end
         else
+            candidateBase, candidateSince = nil, 0
             if holding then
                 -- grass eaten and gone: search outward from here again
                 leave()
