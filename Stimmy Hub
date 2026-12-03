@@ -826,6 +826,7 @@ local function foodPromptLoop(force, info)
     local function searchMove(p)
         local r = getRoot()
         if not r then return end
+        local origin = r.Position
         local gy = groundY(p.X, p.Z, r.Position.Y)
         local y = gy and (gy + standOff) or r.Position.Y
         local target = Vector3.new(p.X, y, p.Z)
@@ -833,26 +834,12 @@ local function foodPromptLoop(force, info)
         local spd = flat > Config.SearchStep * 3 and Config.TweenSpeed or Config.SearchSpeed
         moveTo(target, false, promptNow, spd)
 
-        -- The eat prompt is the game's confirmation that this search point is
-        -- beside edible grass. Snap directly onto that grounded point, then
-        -- keep the snap only if the eat prompt is still valid there.
         if promptNow() then
-            local snapRoot = getRoot()
-            if snapRoot and gy and alive and not State.Cancel then
-                local oldCFrame = snapRoot.CFrame
-                local rotation = oldCFrame - oldCFrame.Position
-                snapRoot.CFrame = CFrame.new(target) * rotation
-                snapRoot.AssemblyLinearVelocity = Vector3.zero
-                snapRoot.AssemblyAngularVelocity = Vector3.zero
-                task.wait(0.1)
-                if not promptNow() then
-                    local currentRoot = getRoot()
-                    if currentRoot then
-                        currentRoot.CFrame = oldCFrame
-                        currentRoot.AssemblyLinearVelocity = Vector3.zero
-                        currentRoot.AssemblyAngularVelocity = Vector3.zero
-                    end
-                end
+            local faceRoot = getRoot()
+            local direction = Vector3.new(target.X - origin.X, 0, target.Z - origin.Z)
+            if faceRoot and direction.Magnitude > 0.05 and alive and not State.Cancel then
+                faceRoot.CFrame = CFrame.lookAt(faceRoot.Position, faceRoot.Position + direction.Unit)
+                faceRoot.AssemblyAngularVelocity = Vector3.zero
             end
             return
         end
@@ -887,16 +874,10 @@ local function foodPromptLoop(force, info)
         if not force and shouldYield("Food") then leave(); return "paused food, water is low" end
         root = getRoot()
 
-        if candidateBase and v > candidateBase + 0.1 then
-            probeHit = tick()
-            candidateBase, candidateSince = nil, 0
-        end
-        local promptActive = promptNow()
-        if holding or tick() - probeHit < 2 then
-            -- Only call it eating after the food stat actually increases.
+        if promptNow() or tick() - probeHit < 2 then
+            -- Original prompt-driven eating flow.
             if not holding then
                 holding = true
-                candidateBase, candidateSince = nil, 0
                 startHold(root.Position)
                 LastFood = root.Position
                 best, lastProgress = v, tick()
@@ -917,26 +898,7 @@ local function foodPromptLoop(force, info)
                 if canFire("Food") then fireSafe(info.fire) end
                 task.wait(Config.FireInterval)
             end
-        elseif promptActive then
-            -- A nearby prompt is only a candidate. Some objects show an Eat prompt
-            -- without being edible; don't hold position or report eating until food rises.
-            if not candidateBase then
-                candidateBase, candidateSince = v, tick()
-            end
-            if v > candidateBase + 0.1 then
-                probeHit = tick()
-                candidateBase, candidateSince = nil, 0
-            elseif tick() - candidateSince < 1.5 then
-                if canFire("Food") then fireSafe(info.fire) end
-                task.wait(Config.FireInterval)
-            else
-                candidateBase, candidateSince = nil, 0
-                ignoreUntil = tick() + 0.75
-                leave()
-                gen = makeGen(root.Position)
-            end
         else
-            candidateBase, candidateSince = nil, 0
             if holding then
                 -- grass eaten and gone: search outward from here again
                 leave()
