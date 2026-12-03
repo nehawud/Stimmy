@@ -265,11 +265,40 @@ end
 -- without "tree" in their name are deliberately ignored.
 local PathfindingService = game:GetService("PathfindingService")
 local TreeBounds, TreeBoundsUpdated = {}, 0
+local TreeMapAssets
+local TreeAddedConnection, TreeRemovingConnection, TreeWorkspaceAddedConnection
+
+local function invalidateTreeBounds(inst)
+    local mapAssets = TreeMapAssets or workspace:FindFirstChild("MapAssets")
+    if not mapAssets then
+        if inst and inst.Name == "MapAssets" then TreeBoundsUpdated = 0 end
+        return
+    end
+    if inst == mapAssets or inst:IsDescendantOf(mapAssets) then
+        TreeBoundsUpdated = 0
+    end
+end
 
 local function refreshTreeBounds()
-    if tick() - TreeBoundsUpdated < 8 then return end
-    TreeBoundsUpdated = tick()
     local mapAssets = workspace:FindFirstChild("MapAssets")
+    if mapAssets ~= TreeMapAssets then
+        TreeMapAssets = mapAssets
+        TreeBoundsUpdated = 0
+        if TreeAddedConnection then TreeAddedConnection:Disconnect(); TreeAddedConnection = nil end
+        if TreeRemovingConnection then TreeRemovingConnection:Disconnect(); TreeRemovingConnection = nil end
+        if mapAssets then
+            TreeAddedConnection = mapAssets.DescendantAdded:Connect(function(inst)
+                invalidateTreeBounds(inst)
+            end)
+            TreeRemovingConnection = mapAssets.DescendantRemoving:Connect(function(inst)
+                invalidateTreeBounds(inst)
+            end)
+        end
+    end
+    -- Event invalidation catches streamed-in/out trees immediately. This short
+    -- fallback refresh also catches models whose bounds change without new instances.
+    if tick() - TreeBoundsUpdated < 2 then return end
+    TreeBoundsUpdated = tick()
     local nextBounds, seen = {}, {}
     if not mapAssets then TreeBounds = nextBounds; return end
 
