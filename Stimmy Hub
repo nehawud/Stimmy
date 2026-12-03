@@ -266,7 +266,7 @@ end
 local PathfindingService = game:GetService("PathfindingService")
 local TreeBounds, TreeBoundsUpdated = {}, 0
 local TreeMapAssets
-local TreeAddedConnection, TreeRemovingConnection, TreeWorkspaceAddedConnection
+local TreeAddedConnection, TreeRemovingConnection
 
 local function invalidateTreeBounds(inst)
     local mapAssets = TreeMapAssets or workspace:FindFirstChild("MapAssets")
