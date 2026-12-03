@@ -6559,10 +6559,20 @@ end)()
         ["Sequoia Heartwood"] = { "sequoia heartwood", "sequoia" },
     }
     local selectedLocation = LocationNames[1]
-    local resolvedLocations = {}
+    -- Preset coordinates supplied by the user from the in-game map.
+    local resolvedLocations = {
+        ["Isla Umbra"] = { position = Vector3.new(145.99, 54.81, -1478.87) },
+        ["Skyridge Point"] = { position = Vector3.new(-1365.23, 202.89, -277.70) },
+        ["Starfall Crater"] = { position = Vector3.new(-563.57, 102.27, 352.29) },
+        ["Slopehorn Hill"] = { position = Vector3.new(-1413.89, 87.47, 1505.98) },
+        ["Smoketip Peak"] = { position = Vector3.new(15.05, 138.37, 1640.89) },
+        ["Nest Rock"] = { position = Vector3.new(200.43, 73.67, -267.74) },
+        ["Nesting Grounds"] = { position = Vector3.new(627.18, 70.34, 491.17) },
+        ["Sequoia Heartwood"] = { position = Vector3.new(1195.84, 82.87, 93.97) },
+    }
     local lastScanText = ""
-    local scanStatus = TravelTab:Paragraph({ Title = "Diagnostics: Ready. Use the buttons below to scan landmarks." })
-    local locationStatus = TravelTab:Paragraph({ Title = "Selected location: No coordinates scanned yet." })
+    local scanStatus = TravelTab:Paragraph({ Title = "Diagnostics: Preset map coordinates loaded. Scan for additional landmark details." })
+    local locationStatus = TravelTab:Paragraph({ Title = "Selected location: Isla Umbra | Preset coordinates loaded." })
 
     local function vectorText(pos)
         return string.format("%.2f, %.2f, %.2f", pos.X, pos.Y, pos.Z)
@@ -6625,7 +6635,7 @@ end)()
                 end
             end)
             if not ok then notify("Diagnostics error", tostring(err)); return end
-            for name, data in pairs(foundByName) do resolvedLocations[name] = data end
+            -- Keep the user's supplied preset coordinates authoritative; scan matches are diagnostic only.
             table.sort(nearby, function(a, b) return a.distance < b.distance end)
             local lines = {
                 "STIMMY TRAVEL DIAGNOSTICS",
