@@ -742,7 +742,6 @@ local function moveToShore(targetPos, ignoreCancel, acceptDrinkPrompt)
     local root = getRoot()
     if not root then return false end
 
-    local TweenService = game:GetService("TweenService")
     local animalName = LocalPlayer.Character and LocalPlayer.Character:GetAttribute("AnimalName")
     local requestedSpeed = math.max(1, Config.TweenSpeed)
     local tuneRecord
@@ -757,9 +756,8 @@ local function moveToShore(targetPos, ignoreCancel, acceptDrinkPrompt)
     local speed = tuneRecord and tuneRecord.speed or requestedSpeed
     local sawInterruption = false
 
-    -- Use short linear CFrame tweens for the shoreline trip. Do not raycast
-    -- beneath the character here: under tree canopies those rays can hit
-    -- branches/trunks and incorrectly pull the character toward that height.
+    -- Smoothly interpolate short CFrame segments. This avoids ground raycasts
+    -- under trees and avoids TweenService ownership conflicts on the root part.
     while alive do
         if State.UnderMapRecovering or (State.Cancel and not ignoreCancel) then
             return false
@@ -770,7 +768,8 @@ local function moveToShore(targetPos, ignoreCancel, acceptDrinkPrompt)
 
         root = getRoot()
         if not root then return false end
-        local delta = targetPos - root.Position
+        local startCFrame = root.CFrame
+        local delta = targetPos - startCFrame.Position
         local distance = delta.Magnitude
         if distance < 0.65 then
             if tuneRecord and not sawInterruption then
@@ -780,45 +779,35 @@ local function moveToShore(targetPos, ignoreCancel, acceptDrinkPrompt)
         end
 
         local segmentDistance = math.min(distance, 8)
-        local nextPosition = root.Position + delta.Unit * segmentDistance
-        local duration = math.max(0.06, segmentDistance / speed)
-        local goal = CFrame.new(nextPosition) * (root.CFrame - root.CFrame.Position)
-        local tween = TweenService:Create(
-            root,
-            TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
-            { CFrame = goal }
-        )
-        tween:Play()
+        local nextPosition = startCFrame.Position + delta.Unit * segmentDistance
+        local goalCFrame = CFrame.new(nextPosition) * (startCFrame - startCFrame.Position)
+        local duration = math.max(0.06, segmentDistance / math.max(speed, 1))
+        local elapsed = 0
+        local segmentDone = false
 
-        local completed = false
-        while alive and not completed do
+        while alive and not segmentDone do
             if State.UnderMapRecovering or (State.Cancel and not ignoreCancel) then
-                tween:Cancel()
                 return false
             end
             if acceptDrinkPrompt and promptOn("Water", true) then
-                tween:Cancel()
                 return true
             end
+
             local currentRoot = getRoot()
-            if not currentRoot or currentRoot ~= root then
-                tween:Cancel()
+            if not currentRoot then return false end
+            if currentRoot ~= root then
                 sawInterruption = true
                 break
             end
-            local playback = tween.PlaybackState
-            if playback == Enum.PlaybackState.Completed then
-                completed = true
-            elseif playback == Enum.PlaybackState.Cancelled then
-                sawInterruption = true
-                break
+
+            local dt = RunService.Heartbeat:Wait()
+            elapsed += dt
+            local alpha = math.clamp(elapsed / duration, 0, 1)
+            currentRoot.CFrame = startCFrame:Lerp(goalCFrame, alpha)
+            currentRoot.AssemblyLinearVelocity = Vector3.zero
+            if alpha >= 1 then
+                segmentDone = true
             end
-            RunService.Heartbeat:Wait()
-        end
-        if not completed and getRoot() == root then
-            tween:Cancel()
-            sawInterruption = true
-            task.wait()
         end
     end
     return false
