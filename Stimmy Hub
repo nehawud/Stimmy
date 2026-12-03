@@ -6314,6 +6314,9 @@ end)() -- End isolated Movement tab function
     end)()
 
     ;(function() -- Isolate destination selection UI and its callbacks.
+    local function vectorText(pos)
+        return string.format("%.2f, %.2f, %.2f", pos.X, pos.Y, pos.Z)
+    end
     TravelTab:Section({ Title = "Travel Controls" })
     TravelTab:Slider({
         Title = "Travel Tween Speed",
@@ -6399,7 +6402,9 @@ end)() -- End isolated Movement tab function
             notify("Travel", "Stopping travel...")
         end,
     })
+    end)()
 end)()
+
 ;(function()
     local waterWalkActive = false
     local waterWalkConn = RunService.Stepped:Connect(function()
