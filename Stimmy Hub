@@ -765,6 +765,11 @@ local function moveToShore(targetPos, ignoreCancel, acceptPromptKind)
     local platformConn = RunService.Heartbeat:Connect(function()
         local currentRoot = getRoot()
         if currentRoot and platform.Parent then
+            -- Follow the character's vertical tween as well as its horizontal
+            -- movement. This lets the support descend gradually with the
+            -- shoreline approach instead of staying high and dropping away
+            -- only when the trip platform is destroyed.
+            platformTopY = currentRoot.Position.Y - standOff
             platform.CFrame = CFrame.new(
                 currentRoot.Position.X, platformTopY - 0.5, currentRoot.Position.Z
             )
