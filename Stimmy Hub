@@ -378,9 +378,25 @@ local AutoTweenSpeeds = {}
 
 local groundY
 
-local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, followGround)
+local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, followGround, terrainOnlyGround)
     local root = getRoot()
     if not root then return false end
+
+    local groundParams
+    if followGround and terrainOnlyGround then
+        groundParams = RaycastParams.new()
+        groundParams.FilterType = Enum.RaycastFilterType.Include
+        groundParams.FilterDescendantsInstances = { workspace.Terrain }
+    end
+    local function sampleGround(x, z, refY)
+        if terrainOnlyGround then
+            local result = workspace:Raycast(
+                Vector3.new(x, refY + 30, z), Vector3.new(0, -80, 0), groundParams
+            )
+            return result and result.Position.Y or nil
+        end
+        return groundY(x, z, refY)
+    end
 
     local requestedSpeed = math.max(1, speed or Config.TweenSpeed)
     local animalName = LocalPlayer.Character and LocalPlayer.Character:GetAttribute("AnimalName")
@@ -401,7 +417,7 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, followGrou
     if followGround then
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
-        local initialGround = groundY(root.Position.X, root.Position.Z, root.Position.Y)
+        local initialGround = sampleGround(root.Position.X, root.Position.Z, root.Position.Y)
         if initialGround then
             groundStandOff = root.Position.Y - initialGround
         elseif hum then
@@ -443,7 +459,7 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, followGrou
                 nextX += flatDelta.Unit.X * flatStep
                 nextZ += flatDelta.Unit.Z * flatStep
             end
-            local nextGround = groundY(nextX, nextZ, root.Position.Y)
+            local nextGround = sampleGround(nextX, nextZ, root.Position.Y)
             local nextY = nextGround and (nextGround + groundStandOff)
                 or (root.Position.Y + delta.Y / math.max(dist, 0.001) * step)
             root.CFrame = CFrame.new(nextX, nextY, nextZ) * (root.CFrame - root.CFrame.Position)
@@ -1177,7 +1193,14 @@ local function foodTerrainLoop(force, info)
                 setStatus(string.format("going to grass (%.0f studs)", (target - r.Position).Magnitude))
                 State.Searching = false
                 refreshNoclip()
-                local arrived = moveToShore(target, false, "Food")
+                setNoclip(false)
+                local arrived = moveToDirect(target, false, function()
+                    local currentRoot = getRoot()
+                    if not currentRoot then return false end
+                    if promptOn("Food", true) then return true end
+                    local offset = currentRoot.Position - target
+                    return Vector3.new(offset.X, 0, offset.Z).Magnitude < 1.25
+                end, nil, true, true)
                 State.Searching = true
                 refreshNoclip()
                 if State.Cancel or not alive then stopHold(); return "stopped", false end
@@ -2119,10 +2142,16 @@ local function runCycle(kind, force)
             -- Restore the older prompt-driven grass search. The newer terrain
             -- voxel targeting is currently unreliable on this map and can leave
             -- the character reporting "eating grass" without a live eat prompt.
-            finalMsg = foodPromptLoop(force, info)
-            if diet == "Omnivore" and finalMsg == "no grass found within search radius" then
+            local msg, fallback = foodTerrainLoop(force, info)
+            if fallback then
+                finalMsg = msg
+                return
+            end
+            if diet == "Omnivore" and msg == "no working grass spot found in refreshed scan" then
                 setStatus("grass unavailable, searching for carcasses")
                 finalMsg = foodCarcassLoop(force, info)
+            else
+                finalMsg = msg
             end
             return
         end
