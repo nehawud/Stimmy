@@ -732,6 +732,66 @@ local function groundY(x, z, refY)
     return y
 end
 
+-- Tree destination exclusion zones. Discover tree models dynamically under
+-- MapAssets so this works across maps/folders as their assets stream in.
+local TreeZoneCache = {}
+local TreeZoneCacheAt = 0
+local TREE_ZONE_REFRESH = 8
+local TREE_ZONE_PADDING = 6
+
+local function refreshTreeZoneCache()
+    if tick() - TreeZoneCacheAt < TREE_ZONE_REFRESH then return end
+    TreeZoneCacheAt = tick()
+    local found = {}
+    local mapAssets = workspace:FindFirstChild("MapAssets")
+    if not mapAssets then
+        TreeZoneCache = found
+        return
+    end
+
+    local function addTree(inst)
+        if not (inst:IsA("Model") or inst:IsA("BasePart")) then return end
+        if not inst.Name:lower():find("tree", 1, true) then return end
+        -- Prefer the outer named tree model; don't separately add its mesh parts.
+        local parent = inst.Parent
+        while parent and parent ~= mapAssets do
+            if (parent:IsA("Model") or parent:IsA("BasePart"))
+                and parent.Name:lower():find("tree", 1, true) then
+                return
+            end
+            parent = parent.Parent
+        end
+
+        local ok, cf, size = pcall(function()
+            if inst:IsA("Model") then
+                return inst:GetBoundingBox()
+            end
+            return inst.CFrame, inst.Size
+        end)
+        if ok and cf and size then
+            found[#found + 1] = { cf = cf, size = size, name = inst.Name }
+        end
+    end
+
+    for _, inst in ipairs(mapAssets:GetDescendants()) do
+        addTree(inst)
+    end
+    TreeZoneCache = found
+end
+
+local function isInsideTreeDangerZone(pos)
+    refreshTreeZoneCache()
+    for _, zone in ipairs(TreeZoneCache) do
+        local localPos = zone.cf:PointToObjectSpace(pos)
+        local half = zone.size * 0.5
+        if math.abs(localPos.X) <= half.X + TREE_ZONE_PADDING
+            and math.abs(localPos.Z) <= half.Z + TREE_ZONE_PADDING then
+            return true
+        end
+    end
+    return false
+end
+
 -- Avoid choosing refill positions directly beneath solid tree canopies or
 -- other low overhead geometry. This prevents the character being held under
 -- a canopy and then carried into the ground on the next tween.
@@ -759,6 +819,7 @@ local function findClearGroundStandPoint(basePos, standOff, maxRadius, requireGr
             if flatDistance > maxSourceDistance then return nil end
         end
         local standPosition = candidateGround + Vector3.new(0, standOff, 0)
+        if isInsideTreeDangerZone(candidateGround) then return nil end
         if hasLowOverhead(standPosition, standOff) then return nil end
         return standPosition
     end
