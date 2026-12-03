@@ -2352,7 +2352,8 @@ local Window = WindUI:CreateWindow({
 -- ================= CONFIG SAVE SYSTEM =================
 local HttpService = game:GetService("HttpService")
 local FS_OK = type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
-local DIR = "StimmyHub"
+local ROOT_DIR = "StimmyHub"
+local DIR = ROOT_DIR .. "/Profiles/" .. tostring(LocalPlayer.UserId)
 local Values, Elements = {}, {}
 local HitSafe, AuraSafe, refreshHitList, refreshAuraList
 local GroupAutoAddedOwnership = {}
@@ -2429,10 +2430,11 @@ local function sanitizeName(n)
 end
 
 local function configPath(name) return DIR .. "/config_" .. name .. ".json" end
-local function configPrefsPath() return DIR .. "/auto_load_" .. tostring(LocalPlayer.UserId) .. ".json" end
-local function legacyConfigPrefsPath() return DIR .. "/auto_load_" .. tostring(LocalPlayer.UserId) .. ".txt" end
-local function oldProfilePrefsPath() return DIR .. "/config_prefs_" .. tostring(LocalPlayer.UserId) .. ".json" end
-local function priorConfigPrefsPath() return DIR .. "/prefs_" .. tostring(LocalPlayer.UserId) .. ".json" end
+local function configPrefsPath() return DIR .. "/auto_load.json" end
+local function legacyConfigPrefsPath() return ROOT_DIR .. "/auto_load_" .. tostring(LocalPlayer.UserId) .. ".txt" end
+local function oldProfilePrefsPath() return ROOT_DIR .. "/config_prefs_" .. tostring(LocalPlayer.UserId) .. ".json" end
+local function priorConfigPrefsPath() return ROOT_DIR .. "/prefs_" .. tostring(LocalPlayer.UserId) .. ".json" end
+local function oldAutoConfigPrefsPath() return ROOT_DIR .. "/auto_load_" .. tostring(LocalPlayer.UserId) .. ".json" end
 local function serverSafePath()
     local job = tostring(game.JobId or "")
     if job == "" then return nil end
@@ -2440,8 +2442,34 @@ local function serverSafePath()
 end
 
 local function ensureDir()
-    if makefolder and isfolder and not isfolder(DIR) then pcall(makefolder, DIR) end
+    if not FS_OK or type(makefolder) ~= "function" or type(isfolder) ~= "function" then return end
+    if not isfolder(ROOT_DIR) then pcall(makefolder, ROOT_DIR) end
+    if not isfolder(ROOT_DIR .. "/Profiles") then pcall(makefolder, ROOT_DIR .. "/Profiles") end
+    if not isfolder(DIR) then pcall(makefolder, DIR) end
 end
+
+local function migrateLegacyConfigsToFirstProfile()
+    if not FS_OK or type(listfiles) ~= "function" then return end
+    ensureDir()
+    local marker = ROOT_DIR .. "/profiles_migrated_v1.json"
+    if isfile(marker) then return end
+    local ok, files = pcall(listfiles, ROOT_DIR)
+    if ok and type(files) == "table" then
+        for _, path in ipairs(files) do
+            local fileName = tostring(path):match("[/\\]([^/\\]+)$")
+            if fileName and fileName:match("^config_.+%.json$") and not fileName:match("^config_prefs_") then
+                local destination = DIR .. "/" .. fileName
+                if not isfile(destination) then
+                    local readOk, contents = pcall(readfile, path)
+                    if readOk and type(contents) == "string" then pcall(writefile, destination, contents) end
+                end
+            end
+        end
+    end
+    pcall(writefile, marker, HttpService:JSONEncode({ migratedFor = tostring(LocalPlayer.UserId), version = 1 }))
+end
+
+migrateLegacyConfigsToFirstProfile()
 
 local replaceableNotice
 local predatorNotice
@@ -2631,7 +2659,7 @@ end
 local function loadConfigPrefs()
     if not FS_OK then return end
     local current = configPrefsPath()
-    local oldPaths = { legacyConfigPrefsPath(), oldProfilePrefsPath(), priorConfigPrefsPath() }
+    local oldPaths = { oldAutoConfigPrefsPath(), legacyConfigPrefsPath(), oldProfilePrefsPath(), priorConfigPrefsPath() }
     if isfile(current) then
         local ok, raw = pcall(readfile, current)
         if ok then
