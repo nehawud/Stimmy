@@ -745,11 +745,35 @@ local function moveToShore(targetPos, ignoreCancel, acceptPromptKind)
     local hum = char and char:FindFirstChildOfClass("Humanoid")
     if not root or not hum then return false end
 
-    -- Keep farm movement on the original smooth CFrame tween path. The
-    -- temporary platform follows beneath the character during the whole trip.
+    -- Re-establish a safe starting height from the character's real bounding
+    -- box, rather than assuming HipHeight is correct when the feet are embedded.
     setNoclip(false)
-
-    local standOff = hum.HipHeight + root.Size.Y / 2
+    local boxCF, boxSize = char:GetBoundingBox()
+    local standOff = root.Position.Y - (boxCF.Position.Y - boxSize.Y / 2)
+    local ground, groundMaterial = groundY(root.Position.X, root.Position.Z, root.Position.Y)
+    if ground and ground <= root.Position.Y + 1 and root.Position.Y - ground <= 18 then
+        local safeY = ground + standOff + 0.25
+        local rise = safeY - root.Position.Y
+        if rise > 0.15 and rise < 18 then
+            local startedAt = tick()
+            local startCF = root.CFrame
+            while alive and tick() - startedAt < 0.35 do
+                if State.Cancel and not ignoreCancel then return false end
+                local alpha = math.clamp((tick() - startedAt) / 0.35, 0, 1)
+                local currentRoot = getRoot()
+                if not currentRoot then return false end
+                currentRoot.CFrame = CFrame.new(
+                    startCF.Position.X,
+                    startCF.Position.Y + rise * (alpha * alpha * (3 - 2 * alpha)),
+                    startCF.Position.Z
+                ) * (startCF - startCF.Position)
+                currentRoot.AssemblyLinearVelocity = Vector3.zero
+                RunService.Heartbeat:Wait()
+            end
+            root = getRoot()
+            if not root then return false end
+        end
+    end
     local platformTopY = root.Position.Y - standOff
     local platform = Instance.new("Part")
     platform.Name = "StimmyTravelPlatform"
@@ -793,7 +817,7 @@ local function moveToShore(targetPos, ignoreCancel, acceptPromptKind)
     local ok, arrived = pcall(function()
         return moveToDirect(targetPos, ignoreCancel, function()
             return acceptPromptKind ~= nil and promptOn(acceptPromptKind, true)
-        end)
+        end, nil, true)
     end)
     cleanupTrip()
     return ok and arrived == true
@@ -1032,7 +1056,7 @@ local function scanTerrainGrass(center)
                 n += 1
                 if n % 30000 == 0 then task.wait() end
                 if GrassMats[my[z]] and oy[z] > 0.5 and (not above or above[z] == Enum.Material.Air) then
-                    local p = origin + Vector3.new((x - 0.5) * 4, y * 4, (z - 0.5) * 4)
+                    local p = origin + Vector3.new((x - 0.5) * 4, (y - 0.5) * 4, (z - 0.5) * 4)
                     local k = grassKey(p)
                     local idx = seen[k]
                     if not idx then
@@ -1101,6 +1125,25 @@ local function foodTerrainLoop(force, info)
     end
 
     local skip = {}
+    local lastGrassScan = tick()
+    local function refreshGrassPoints(center)
+        local scanOk, fresh = pcall(scanTerrainGrass, center)
+        if not scanOk then
+            warn("[AnimalFarm] grass refresh failed: " .. tostring(fresh))
+            return false
+        end
+        local known = {}
+        for _, point in ipairs(pts) do known[grassKey(point)] = true end
+        for _, point in ipairs(fresh) do
+            local key = grassKey(point)
+            if not known[key] then
+                pts[#pts + 1] = point
+                known[key] = true
+            end
+        end
+        lastGrassScan = tick()
+        return #fresh > 0
+    end
     local best, lastProgress, promptLost = 0, tick(), nil
     local atSpot, curKey, curGrassPoint = false, nil, nil
 
@@ -1172,10 +1215,20 @@ local function foodTerrainLoop(force, info)
         else
             local r = getRoot()
             if not r then return "stopped", false end
+            -- Refresh the terrain scan as the character moves. The original
+            -- scan is centered on the starting position and can miss new patches
+            -- outside that first loaded area.
+            if tick() - lastGrassScan >= 8 then
+                refreshGrassPoints(r.Position)
+            end
             local p = pickTarget(r.Position)
             if not p then
-                Cooldown.Food = tick() + 15
-                return "no working grass spot found", false
+                refreshGrassPoints(r.Position)
+                p = pickTarget(r.Position)
+            end
+            if not p then
+                Cooldown.Food = tick() + 8
+                return "no working grass spot found in refreshed scan", false
             end
             curKey = grassKey(p)
             local target = findClearGroundStandPoint(p, standOff, 9, true)
@@ -1190,7 +1243,7 @@ local function foodTerrainLoop(force, info)
                 refreshNoclip()
                 if State.Cancel or not alive then stopHold(); return "stopped", false end
                 if not arrived then
-                    skip[curKey] = tick() + 120
+                    skip[curKey] = tick() + 15
                 else
                     -- Keep the real arrival height if terrain or collision correction shifted the character.
                     local arrivedRoot = getRoot()
