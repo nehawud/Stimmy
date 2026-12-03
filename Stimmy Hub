@@ -10,7 +10,6 @@ local WindUI = loadstring(game:HttpGet('https://raw.githubusercontent.com/jonath
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
-local PathfindingService = game:GetService("PathfindingService")
 local CS = game:GetService("CollectionService")
 local UIS = game:GetService("UserInputService")
 local LocalPlayer = Players.LocalPlayer
@@ -261,38 +260,6 @@ local function getRoot()
     return char and char:FindFirstChild("HumanoidRootPart")
 end
 
--- Lock the character in place whenever Auto Eat/Drink is enabled but no refill
--- is needed. The root is released before a refill cycle begins.
-local FarmIdleLockRoot, FarmIdleLockOriginalAnchored
-local function setFarmIdleLock(locked)
-    local root = getRoot()
-    if FarmIdleLockRoot and FarmIdleLockRoot ~= root then
-        if FarmIdleLockRoot.Parent then
-            FarmIdleLockRoot.Anchored = FarmIdleLockOriginalAnchored == true
-        end
-        FarmIdleLockRoot, FarmIdleLockOriginalAnchored = nil, nil
-    end
-    if locked and root then
-        if FarmIdleLockRoot ~= root then
-            FarmIdleLockRoot = root
-            FarmIdleLockOriginalAnchored = root.Anchored
-        end
-        root.AssemblyLinearVelocity = Vector3.zero
-        root.AssemblyAngularVelocity = Vector3.zero
-        root.Anchored = true
-    elseif FarmIdleLockRoot then
-        if FarmIdleLockRoot.Parent then
-            FarmIdleLockRoot.Anchored = FarmIdleLockOriginalAnchored == true
-        end
-        FarmIdleLockRoot, FarmIdleLockOriginalAnchored = nil, nil
-    end
-end
-
-local function refreshFarmIdleLock()
-    setFarmIdleLock((State.Drinking or State.Eating)
-        and not State.Busy and not State.GoingHome
-        and not State.RespawnRecovering and not State.UnderMapRecovering)
-end
 
 local noclipOn, touched = false, {}
 local noclipConn, noclipDescendantConn
@@ -376,27 +343,9 @@ end
 -- remains the upper limit, so Auto Tune never exceeds the user's chosen setting.
 local AutoTweenSpeeds = {}
 
-local groundY
-
-local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, followGround, terrainOnlyGround)
+local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
     local root = getRoot()
     if not root then return false end
-
-    local groundParams
-    if followGround and terrainOnlyGround then
-        groundParams = RaycastParams.new()
-        groundParams.FilterType = Enum.RaycastFilterType.Include
-        groundParams.FilterDescendantsInstances = { workspace.Terrain }
-    end
-    local function sampleGround(x, z, refY)
-        if terrainOnlyGround then
-            local result = workspace:Raycast(
-                Vector3.new(x, refY + 30, z), Vector3.new(0, -80, 0), groundParams
-            )
-            return result and result.Position.Y or nil
-        end
-        return groundY(x, z, refY)
-    end
 
     local requestedSpeed = math.max(1, speed or Config.TweenSpeed)
     local animalName = LocalPlayer.Character and LocalPlayer.Character:GetAttribute("AnimalName")
@@ -413,17 +362,6 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, followGrou
     end
 
     local spd = autoTune and tuneRecord.speed or requestedSpeed
-    local groundStandOff
-    if followGround then
-        local char = LocalPlayer.Character
-        local hum = char and char:FindFirstChildOfClass("Humanoid")
-        local initialGround = sampleGround(root.Position.X, root.Position.Z, root.Position.Y)
-        if initialGround then
-            groundStandOff = root.Position.Y - initialGround
-        elseif hum then
-            groundStandOff = hum.HipHeight + root.Size.Y / 2
-        end
-    end
     local startDistance = (root.Position - targetPos).Magnitude
     local t0 = tick()
     local deadline = t0 + startDistance / spd * 2 + 5
@@ -432,6 +370,8 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, followGrou
         and (targetPos - root.Position).Unit or Vector3.zero
     local commandedDistance = 0
     local sampleStarted = tick()
+    local lastProgressPosition = root.Position
+    local lastProgressAt = tick()
     local sawUnstableMovement = false
     while alive do
         if State.UnderMapRecovering or (State.Cancel and not ignoreCancel) then return false end
@@ -451,22 +391,15 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, followGrou
         if tick() > deadline then return false end
         local dt = RunService.Heartbeat:Wait()
         local step = math.min(dist, spd * dt)
-        if followGround and groundStandOff then
-            local flatDelta = Vector3.new(delta.X, 0, delta.Z)
-            local flatStep = math.min(flatDelta.Magnitude, spd * dt)
-            local nextX, nextZ = root.Position.X, root.Position.Z
-            if flatDelta.Magnitude > 0.001 then
-                nextX += flatDelta.Unit.X * flatStep
-                nextZ += flatDelta.Unit.Z * flatStep
-            end
-            local nextGround = sampleGround(nextX, nextZ, root.Position.Y)
-            local nextY = nextGround and (nextGround + groundStandOff)
-                or (root.Position.Y + delta.Y / math.max(dist, 0.001) * step)
-            root.CFrame = CFrame.new(nextX, nextY, nextZ) * (root.CFrame - root.CFrame.Position)
-        else
-            root.CFrame = root.CFrame + delta.Unit * step
-        end
+        root.CFrame = root.CFrame + delta.Unit * step
         root.AssemblyLinearVelocity = Vector3.zero
+
+        if (root.Position - lastProgressPosition).Magnitude >= 0.75 then
+            lastProgressPosition = root.Position
+            lastProgressAt = tick()
+        elseif tick() - lastProgressAt >= 2 then
+            return false
+        end
 
         if autoTune then
             commandedDistance += step
@@ -495,9 +428,7 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, followGrou
     return false
 end
 
-local function moveTo(targetPos, ignoreCancel, stopWhen, speed, followGround)
-    return moveToDirect(targetPos, ignoreCancel, stopWhen, speed, followGround)
-end
+local moveTo = moveToDirect
 
 -- remembers where you stood on the ground before a water farm took you to the water,
 -- so turning Auto Drink off can put you back above ground
@@ -716,7 +647,7 @@ local function groundInfo(x, z, refY)
     return nil
 end
 
-groundY = function(x, z, refY)
+local function groundY(x, z, refY)
     local y = groundInfo(x, z, refY)
     return y
 end
@@ -751,29 +682,38 @@ local function findClearGroundStandPoint(basePos, standOff, maxRadius, requireGr
     return nil
 end
 
--- Move toward the selected shore point. During the initial approach,
--- the live Drink prompt is also a valid arrival signal: tall animals and
--- characters under canopy/tree geometry can reach the prompt before their
--- root reaches the calculated ground-level stand point.
--- Move to the shoreline with a direct, smooth root tween.
--- Do not lift the character, create a support platform, or follow raycast ground:
--- those corrections were pushing the animal off its natural ground position.
-local function moveToShore(targetPos, ignoreCancel, acceptPromptKind)
-    local root = getRoot()
-    if not root then return false end
-
-    setNoclip(false)
-    local ok, arrived = pcall(function()
-        return moveToDirect(targetPos, ignoreCancel, function()
-            local currentRoot = getRoot()
-            if not currentRoot then return false end
-            if acceptPromptKind and promptOn(acceptPromptKind, true) then return true end
-            local offset = currentRoot.Position - targetPos
-            return Vector3.new(offset.X, 0, offset.Z).Magnitude < 1.25
-        end, nil, false)
+-- Move directly toward the selected point. If the tween fails to make it
+-- there (for example, the character gets pinned into terrain), try one direct
+-- reposition to the already-selected ground point instead of tree detection.
+local function moveToShore(targetPos, ignoreCancel)
+    local arrived = moveTo(targetPos, ignoreCancel, function()
+        local currentRoot = getRoot()
+        if not currentRoot then return false end
+        local offset = currentRoot.Position - targetPos
+        local horizontal = Vector3.new(offset.X, 0, offset.Z).Magnitude
+        return horizontal < 1.25 and math.abs(offset.Y) < 3.5
     end)
-    return ok and arrived == true
+    if arrived or State.Cancel or State.UnderMapRecovering or not alive then
+        return arrived
+    end
+
+    local stuckRoot = getRoot()
+    if not stuckRoot then return false end
+    if (stuckRoot.Position - targetPos).Magnitude < 5 then
+        return true
+    end
+
+    setStatus("movement stalled - attempting reposition")
+    local rotation = stuckRoot.CFrame - stuckRoot.CFrame.Position
+    stuckRoot.CFrame = CFrame.new(targetPos) * rotation
+    stuckRoot.AssemblyLinearVelocity = Vector3.zero
+    stuckRoot.AssemblyAngularVelocity = Vector3.zero
+    task.wait(0.25)
+
+    local recoveredRoot = getRoot()
+    return recoveredRoot ~= nil and (recoveredRoot.Position - targetPos).Magnitude <= 8
 end
+
 -- lazy expanding-ring search: nearest spots first, then further out
 local function newGen(center, maxR)
     return { c = center, r = Config.SearchStep, i = 0, n = nil, maxR = maxR, k = 0 }
@@ -946,10 +886,8 @@ local function foodPromptLoop(force, info)
             end
         else
             if holding then
-                -- The eat prompt disappeared: release the source immediately and
-                -- stop showing the eating status while looking for another patch.
+                -- grass eaten and gone: search outward from here again
                 leave()
-                setStatus("searching for grass")
                 gen = makeGen(root.Position)
             end
 
@@ -1010,7 +948,7 @@ local function scanTerrainGrass(center)
                 n += 1
                 if n % 30000 == 0 then task.wait() end
                 if GrassMats[my[z]] and oy[z] > 0.5 and (not above or above[z] == Enum.Material.Air) then
-                    local p = origin + Vector3.new((x - 0.5) * 4, (y - 0.5) * 4, (z - 0.5) * 4)
+                    local p = origin + Vector3.new((x - 0.5) * 4, y * 4, (z - 0.5) * 4)
                     local k = grassKey(p)
                     local idx = seen[k]
                     if not idx then
@@ -1029,8 +967,8 @@ end
 -- confirms there really is grass terrain under (x, z) and returns the exact surface point
 local function grassGround(x, z, refY)
     local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Include
-    params.FilterDescendantsInstances = { workspace.Terrain }
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { LocalPlayer.Character }
     local res = workspace:Raycast(Vector3.new(x, refY + 20, z), Vector3.new(0, -40, 0), params)
     if res and GrassMats[res.Material] then return res.Position end
     return nil
@@ -1050,16 +988,19 @@ local function foodTerrainLoop(force, info)
     State.Searching = true
     refreshNoclip()
 
-    -- Use the humanoid's normal root-to-ground offset. A general raycast here
-    -- can hit a tree canopy/trunk instead of the terrain and calculate a false
-    -- stand height, sending Auto Eat to the wrong elevation.
+    -- how high above the ground the character normally stands
     local standOff = Config.HeightOffset
     do
         local r0 = getRoot()
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if r0 and hum then
-            standOff = hum.HipHeight + r0.Size.Y / 2
+        if r0 then
+            local g0 = groundY(r0.Position.X, r0.Position.Z, r0.Position.Y)
+            if hum and hum.FloorMaterial ~= Enum.Material.Air and g0 then
+                standOff = r0.Position.Y - g0
+            elseif hum then
+                standOff = hum.HipHeight + r0.Size.Y / 2
+            end
         end
     end
 
@@ -1076,55 +1017,20 @@ local function foodTerrainLoop(force, info)
     end
 
     local skip = {}
-    local lastGrassScan = tick()
-    local function refreshGrassPoints(center)
-        local scanOk, fresh = pcall(scanTerrainGrass, center)
-        if not scanOk then
-            warn("[AnimalFarm] grass refresh failed: " .. tostring(fresh))
-            return false
-        end
-        local known = {}
-        for _, point in ipairs(pts) do known[grassKey(point)] = true end
-        for _, point in ipairs(fresh) do
-            local key = grassKey(point)
-            if not known[key] then
-                pts[#pts + 1] = point
-                known[key] = true
-            end
-        end
-        lastGrassScan = tick()
-        return #fresh > 0
-    end
     local best, lastProgress, promptLost = 0, tick(), nil
-    local atSpot, curKey, curGrassPoint = false, nil, nil
+    local atSpot, curKey = false, nil
 
     local function pickTarget(from)
         local bestP, bd
         local now = tick()
         for _, p in ipairs(pts) do
-            local k = grassKey(p)
-            local s = skip[k]
-            local blocked = s and s > now
-            -- A depleted patch stays remembered, but is checked against the
-            -- live terrain whenever target selection runs. Re-enable it as
-            -- soon as grass actually exists there again; no respawn timer.
-            if s == math.huge then
-                if grassGround(p.X, p.Z, p.Y + 8) then
-                    skip[k] = nil
-                    blocked = false
-                else
-                    blocked = true
+            local s = skip[grassKey(p)]
+            if not (s and s > now) then
+                local standPoint = findClearGroundStandPoint(p, standOff, 9, true)
+                if standPoint then
+                    local d = (standPoint - from).Magnitude
+                    if not bd or d < bd then bestP, bd = standPoint, d end
                 end
-            end
-            if not blocked then
-                -- scanTerrainGrass stores the CENTER of the top Grass voxel.
-                -- Its exposed surface is 2 studs above that center. Build the
-                -- stand point from the voxel itself instead of a general raycast:
-                -- tree trunks/canopies can otherwise hide the terrain from the ray
-                -- and make every valid grass patch look unusable.
-                local standPoint = Vector3.new(p.X, p.Y + 2 + standOff, p.Z)
-                local d = (standPoint - from).Magnitude
-                if not bd or d < bd then bestP, bd = standPoint, d end
             end
         end
         return bestP
@@ -1134,10 +1040,9 @@ local function foodTerrainLoop(force, info)
     do
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if hum and GrassMats[hum.FloorMaterial] and promptOn("Food", true)
-            then
+        if hum and GrassMats[hum.FloorMaterial] and promptOn("Food", true) then
             startHold(root.Position)
-            atSpot, curGrassPoint = true, root.Position
+            atSpot = true
             best, lastProgress = readStat("Food") or 0, tick()
             setStatus("eating grass")
         end
@@ -1152,16 +1057,11 @@ local function foodTerrainLoop(force, info)
         if atSpot then
             if v > best + 0.1 then best, lastProgress = v, tick() end
             if promptOn("Food", true) then promptLost = nil else promptLost = promptLost or tick() end
-            local patchGone = curGrassPoint
-                and not grassGround(curGrassPoint.X, curGrassPoint.Z, curGrassPoint.Y + 8)
             local lost = promptLost and tick() - promptLost > 2
-            if patchGone or lost or tick() - lastProgress > Config.StallTime then
-                if curKey then
-                    skip[curKey] = patchGone and math.huge or (tick() + 60)
-                end
+            if lost or tick() - lastProgress > Config.StallTime then
+                if curKey then skip[curKey] = tick() + 60 end
                 stopHold()
-                atSpot, curKey, curGrassPoint, promptLost = false, nil, nil, nil
-                if patchGone then setStatus("grass depleted, finding another patch") end
+                atSpot, curKey, promptLost = false, nil, nil
             else
                 if canFire("Food") then fireSafe(info.fire) end
                 task.wait(Config.FireInterval)
@@ -1169,43 +1069,25 @@ local function foodTerrainLoop(force, info)
         else
             local r = getRoot()
             if not r then return "stopped", false end
-            -- Refresh the terrain scan as the character moves. The original
-            -- scan is centered on the starting position and can miss new patches
-            -- outside that first loaded area.
-            if tick() - lastGrassScan >= 8 then
-                refreshGrassPoints(r.Position)
-            end
             local p = pickTarget(r.Position)
             if not p then
-                refreshGrassPoints(r.Position)
-                p = pickTarget(r.Position)
-            end
-            if not p then
-                Cooldown.Food = tick() + 8
-                return "no working grass spot found in refreshed scan", false
+                Cooldown.Food = tick() + 15
+                return "no working grass spot found", false
             end
             curKey = grassKey(p)
-            -- pickTarget already returns the exact stand position above the top
-            -- Grass voxel. Do not raycast it a second time: that ray can hit a
-            -- tree first and incorrectly reject the grass we just selected.
-            local target = p
-            do
+            local target = findClearGroundStandPoint(p, standOff, 9, true)
+            if not target then
+                skip[curKey] = tick() + 120
+            else
                 setStatus(string.format("going to grass (%.0f studs)", (target - r.Position).Magnitude))
                 State.Searching = false
                 refreshNoclip()
-                setNoclip(false)
-                local arrived = moveToDirect(target, false, function()
-                    local currentRoot = getRoot()
-                    if not currentRoot then return false end
-                    if promptOn("Food", true) then return true end
-                    local offset = currentRoot.Position - target
-                    return Vector3.new(offset.X, 0, offset.Z).Magnitude < 1.25
-                end, nil, true, true)
+                local arrived = moveToShore(target)
                 State.Searching = true
                 refreshNoclip()
                 if State.Cancel or not alive then stopHold(); return "stopped", false end
                 if not arrived then
-                    skip[curKey] = tick() + 15
+                    skip[curKey] = tick() + 120
                 else
                     -- Keep the real arrival height if terrain or collision correction shifted the character.
                     local arrivedRoot = getRoot()
@@ -1216,7 +1098,7 @@ local function foodTerrainLoop(force, info)
                         task.wait(0.1)
                     end
                     if promptOn("Food", true) then
-                        atSpot, promptLost, curGrassPoint = true, nil, p
+                        atSpot, promptLost = true, nil
                         best, lastProgress = readStat("Food") or v, tick()
                         LastFood = target
                         setStatus("eating grass")
@@ -1276,8 +1158,7 @@ local function shoreStandPoint(cell, skip, now)
             local a = k / 8 * 2 * math.pi
             local x, z = cell.X + math.cos(a) * rad, cell.Z + math.sin(a) * rad
             local key = grassKey(Vector3.new(x, 0, z))
-            if not (skip[key] and skip[key] > now)
-                then
+            if not (skip[key] and skip[key] > now) then
                 local res = workspace:Raycast(Vector3.new(x, cell.Y + 8, z), Vector3.new(0, -24, 0), params)
                 if res and res.Material ~= Enum.Material.Water
                     and res.Position.Y > cell.Y - 2 and res.Position.Y < cell.Y + 3 then
@@ -1631,15 +1512,19 @@ local function waterShoreLoop(force, info)
     State.Searching = true -- noclip only while travelling, never while standing at the shore
     refreshNoclip()
 
-    -- Use the rig's own ground clearance. A raycast at the starting point
-    -- can hit overhead tree geometry and produce a negative stand-off.
+    -- Preserve the original character-size-aware grounded offset.
     local standOff = Config.HeightOffset
     do
         local r0 = getRoot()
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
-        if r0 and hum then
-            standOff = hum.HipHeight + r0.Size.Y / 2
+        if r0 then
+            local g0 = groundY(r0.Position.X, r0.Position.Z, r0.Position.Y)
+            if hum and hum.FloorMaterial ~= Enum.Material.Air and g0 then
+                standOff = r0.Position.Y - g0
+            elseif hum then
+                standOff = hum.HipHeight + r0.Size.Y / 2
+            end
         end
     end
 
@@ -1743,7 +1628,7 @@ local function waterShoreLoop(force, info)
             setStatus(string.format("going to the shore (%.0f studs)", (target - r.Position).Magnitude))
             State.Searching = false
             refreshNoclip()
-            local arrived = moveToShore(target, false, "Water")
+            local arrived = moveToShore(target)
             State.Searching = true
             refreshNoclip()
             if State.Cancel or not alive then stopHold(); return "stopped" end
@@ -1765,27 +1650,25 @@ local function waterShoreLoop(force, info)
                 startHold(target, face)
                 currentTarget, currentCell = target, cell
                 LastWaterPos = target
-                -- Treat the actual drink prompt as confirmation that this shore is usable.
-                -- Keep the character locked in place as soon as the prompt appears;
-                -- do not make the water stat rise before accepting the spot.
-                local promptDeadline = tick() + math.max(Config.PromptWait, 2.5)
-                local promptFound = promptOn("Water", true)
-                while active() and not promptFound and tick() < promptDeadline do
+                -- the prompt text can linger, so the real check is: does the water bar rise here?
+                local base = waterRefillProgress()
+                local t0, rose = tick(), false
+                while active() and tick() - t0 < math.max(Config.PromptWait, 2.5) do
                     if canFire("Water") then fireSafe(info.fire) end
-                    task.wait(0.1)
-                    promptFound = promptOn("Water", true)
+                    task.wait(Config.FireInterval)
+                    local nv = waterRefillProgress()
+                    if nv and nv > base + 0.1 then rose = true; break end
                 end
-                if promptFound then
+                if rose then
                     atSpot = true
                     best = waterRefillProgress()
                     setStatus("drinking at the shore")
-                    if canFire("Water") then fireSafe(info.fire) end
                 else
                     stopHold()
                     currentTarget, currentCell = nil, nil
                     skip[key] = tick() + 120
                     fails += 1
-                    setStatus("no drink prompt here, trying another spot")
+                    setStatus("can't drink here, trying another spot")
                 end
             end
         end
@@ -1804,7 +1687,6 @@ local function rescueToShore()
     end
     State.GoingHome = true
     State.Busy, State.Cancel, State.InCycle, State.Searching = true, false, true, false
-    setFarmIdleLock(false)
     refreshNoclip()
     pcall(function()
         stopHold()
@@ -1826,7 +1708,6 @@ local function rescueToShore()
     State.Busy, State.InCycle = false, false
     refreshNoclip()
     State.GoingHome = false
-    refreshFarmIdleLock()
 end
 
 -- ================= REFILL CYCLE =================
@@ -2072,7 +1953,7 @@ local function foodCarcassLoop(force, info)
                                             local nearest, nearestDistance
                                             for _, point in ipairs(grassPoints) do
                                                 local distance = (point - afterRetreat.Position).Magnitude
-                                                if distance and (not nearestDistance or distance < nearestDistance) then
+                                                if not nearestDistance or distance < nearestDistance then
                                                     nearest, nearestDistance = point, distance
                                                 end
                                             end
@@ -2110,7 +1991,6 @@ local function runCycle(kind, force)
     -- before the new animal has finished loading. The scheduler will retry.
     if State.Busy or State.GoingHome or State.RespawnRecovering or State.UnderMapRecovering or not getRoot() then return end
     local info = Kinds[kind]
-    setFarmIdleLock(false)
     State.Busy, State.Cancel, State.InCycle = true, false, true
     State.CurrentKind = kind
     refreshNoclip()
@@ -2138,22 +2018,28 @@ local function runCycle(kind, force)
             if diet == "Carnivore" then
                 finalMsg = foodCarcassLoop(force, info)
                 return
-            end
-            -- Restore the older prompt-driven grass search. The newer terrain
-            -- voxel targeting is currently unreliable on this map and can leave
-            -- the character reporting "eating grass" without a live eat prompt.
-            local msg, fallback = foodTerrainLoop(force, info)
-            if fallback then
-                finalMsg = msg
-                return
-            end
-            if diet == "Omnivore" and msg == "no working grass spot found in refreshed scan" then
+            elseif diet == "Omnivore" and Config.FoodMode == "Terrain Grass" then
+                -- Omnivores try grass first; carcasses are only a fallback.
+                local msg, fallback = foodTerrainLoop(force, info)
+                if not fallback and msg ~= "no working grass spot found" then
+                    finalMsg = msg
+                    return
+                end
                 setStatus("grass unavailable, searching for carcasses")
                 finalMsg = foodCarcassLoop(force, info)
-            else
-                finalMsg = msg
+                return
+            elseif Config.FoodMode == "Terrain Grass" then
+                local msg, fallback = foodTerrainLoop(force, info)
+                if not fallback then
+                    finalMsg = msg
+                    return
+                end
+                setStatus(msg .. ", using prompt search")
             end
-            return
+            if Config.FoodMode == "Prompt Search" or Config.FoodMode == "Terrain Grass" then
+                finalMsg = foodPromptLoop(force, info)
+                return
+            end
         end
         if kind == "Water" and Config.WaterMode == "Shoreline" then
             finalMsg = waterShoreLoop(force, info)
@@ -2313,7 +2199,6 @@ local function runCycle(kind, force)
     State.Busy, State.InCycle, State.Searching = false, false, false
     State.CurrentKind, State.Cancel = nil, false
     refreshNoclip()
-    refreshFarmIdleLock()
     setStatus(finalMsg or "idle")
 end
 
@@ -2415,7 +2300,6 @@ end
 -- relying on a one-time toggle callback to launch the first cycle.
 task.spawn(function()
     while alive and task.wait(0.5) do
-        refreshFarmIdleLock()
         if not State.RespawnRecovering and not State.UnderMapRecovering
             and not State.Busy and not State.GoingHome
             and (State.Eating or State.Drinking) and isAutoFarmReady() then
@@ -2441,17 +2325,9 @@ task.spawn(function()
                     State.Busy, State.InCycle, State.Searching = false, false, false
                     stopHold()
                     refreshNoclip()
-                    refreshFarmIdleLock()
                 end
-            else
-                refreshFarmIdleLock()
-                if State.Drinking or State.Eating then
-                    if Status == "idle" or Status:find("full$") or Status:find("^paused") then
-                        setStatus(string.format("waiting, refills below %d%%", Config.RefillStart))
-                    end
-                else
-                    setFarmIdleLock(false)
-                end
+            elseif Status == "idle" or Status:find("full$") or Status:find("^paused") then
+                setStatus(string.format("waiting, refills below %d%%", Config.RefillStart))
             end
         end
     end
@@ -5323,7 +5199,6 @@ DrinkToggle = Tab:Toggle({
     Flag = "AutoDrink",
     Callback = function(v)
         State.Drinking = v
-        refreshFarmIdleLock()
         if not v and State.Busy and State.CurrentKind == "Water" then
             State.Cancel = true
             stopHold()
@@ -5341,7 +5216,6 @@ EatToggle = Tab:Toggle({
     Flag = "AutoEat",
     Callback = function(v)
         State.Eating = v
-        refreshFarmIdleLock()
         if not v and State.Busy and State.CurrentKind == "Food" then
             State.Cancel = true
             stopHold()
@@ -7528,177 +7402,6 @@ env.stimmyScope22 = nil
 end
 stimmySettingsTabScope()
 
--- ================= FARM DIAGNOSTICS =================
--- Bounded capture of outgoing remote calls plus farm/prompt/character state changes.
--- This scope is intentionally isolated to avoid consuming the main Luau register frame.
-env.StimmyFarmDiagnosticsScope = function()
-    local DiagTab = Window:Tab({ Title = "Farm Diagnostics", Icon = "activity" })
-    hook(DiagTab)
-
-    local active = false
-    local hookInstalled = false
-    local oldNamecall
-    local events = {}
-    local maxEvents = 500
-    local lastSnapshot = nil
-    local DiagLabel = DiagTab:Paragraph({ Title = "Capture: Off | Events: 0" })
-
-    local function logEvent(message)
-        if not active then return end
-        if #events >= maxEvents then table.remove(events, 1) end
-        events[#events + 1] = string.format("[%.2f] %s", tick(), tostring(message))
-    end
-
-    local function describe(value)
-        local kind = typeof(value)
-        if kind == "Instance" then
-            local ok, path = pcall(function() return value:GetFullName() end)
-            return ok and (value.ClassName .. ":" .. path) or ("Instance:" .. value.Name)
-        elseif kind == "Vector3" then
-            return string.format("Vector3(%.2f, %.2f, %.2f)", value.X, value.Y, value.Z)
-        elseif kind == "CFrame" then
-            local p = value.Position
-            return string.format("CFrame(%.2f, %.2f, %.2f)", p.X, p.Y, p.Z)
-        elseif kind == "table" then
-            local parts, count = {}, 0
-            for k, v in pairs(value) do
-                count += 1
-                if count > 5 then parts[#parts + 1] = "..." break end
-                parts[#parts + 1] = tostring(k) .. "=" .. tostring(v)
-            end
-            return "{" .. table.concat(parts, ",") .. "}"
-        end
-        return tostring(value)
-    end
-
-    local function installRemoteHook()
-        if hookInstalled then return true end
-        if type(hookmetamethod) ~= "function" or type(getnamecallmethod) ~= "function" then
-            logEvent("REMOTE HOOK unavailable: executor does not expose hookmetamethod/getnamecallmethod")
-            return false
-        end
-        local handler = function(self, ...)
-            local method = getnamecallmethod()
-            if active and (method == "FireServer" or method == "InvokeServer") then
-                local isRemote = false
-                pcall(function()
-                    isRemote = self:IsA("RemoteEvent") or self:IsA("RemoteFunction")
-                end)
-                if isRemote then
-                    local args = { ... }
-                    local shown = {}
-                    for i = 1, math.min(#args, 6) do
-                        shown[#shown + 1] = describe(args[i])
-                    end
-                    local caller = "unknown"
-                    if type(checkcaller) == "function" then
-                        local ok, result = pcall(checkcaller)
-                        if ok then caller = result and "executor" or "game" end
-                    end
-                    logEvent(string.format("REMOTE %s %s [%s] args=(%s)",
-                        method, tostring(self.Name), caller, table.concat(shown, ", ")))
-                end
-            end
-            return oldNamecall(self, ...)
-        end
-        local wrapped = type(newcclosure) == "function" and newcclosure(handler) or handler
-        local ok, previous = pcall(hookmetamethod, game, "__namecall", wrapped)
-        if not ok or type(previous) ~= "function" then
-            logEvent("REMOTE HOOK failed: " .. tostring(previous))
-            return false
-        end
-        oldNamecall = previous
-        hookInstalled = true
-        logEvent("REMOTE HOOK installed")
-        return true
-    end
-
-    local function snapshot()
-        local root = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-        local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-        local promptText = "?"
-        local promptOnNow = false
-        pcall(function()
-            local on, txt = promptState()
-            promptOnNow = on == true
-            promptText = tostring(txt or "")
-        end)
-        local pos = root and root.Position
-        return table.concat({
-            "busy=" .. tostring(State.Busy),
-            "kind=" .. tostring(State.CurrentKind),
-            "searching=" .. tostring(State.Searching),
-            "status=" .. tostring(Status),
-            "water=" .. tostring(readStat("Water")),
-            "food=" .. tostring(readStat("Food")),
-            "prompt=" .. tostring(promptOnNow) .. ":" .. promptText,
-            "hum=" .. tostring(hum and hum:GetState()),
-            "floor=" .. tostring(hum and hum.FloorMaterial),
-            "pos=" .. (pos and string.format("%d,%d,%d", math.floor(pos.X), math.floor(pos.Y), math.floor(pos.Z)) or "?"),
-        }, " | ")
-    end
-
-    DiagTab:Button({
-        Title = "Start Capture",
-        Callback = function()
-            if not installRemoteHook() then
-                setLabel(DiagLabel, "Capture: unavailable (see copied log if any)")
-                return
-            end
-            active = true
-            lastSnapshot = nil
-            logEvent("===== CAPTURE STARTED =====")
-            setLabel(DiagLabel, "Capture: ON | Events: " .. tostring(#events))
-        end,
-    })
-    DiagTab:Button({
-        Title = "Stop Capture",
-        Callback = function()
-            logEvent("===== CAPTURE STOPPED =====")
-            active = false
-            setLabel(DiagLabel, "Capture: Off | Events: " .. tostring(#events))
-        end,
-    })
-    DiagTab:Button({
-        Title = "Copy Log",
-        Callback = function()
-            local payload = table.concat(events, "\n")
-            if type(setclipboard) == "function" then
-                local ok = pcall(setclipboard, payload)
-                if ok then notify("Diagnostics", "Log copied") else notify("Diagnostics", "Clipboard copy failed") end
-            elseif type(toclipboard) == "function" then
-                local ok = pcall(toclipboard, payload)
-                if ok then notify("Diagnostics", "Log copied") else notify("Diagnostics", "Clipboard copy failed") end
-            else
-                notify("Diagnostics", "Executor clipboard function unavailable")
-            end
-        end,
-    })
-    DiagTab:Button({
-        Title = "Clear Log",
-        Callback = function()
-            events = {}
-            lastSnapshot = nil
-            setLabel(DiagLabel, "Capture: " .. (active and "ON" or "Off") .. " | Events: 0")
-        end,
-    })
-
-    task.spawn(function()
-        while alive do
-            if active then
-                local ok, current = pcall(snapshot)
-                if ok and current ~= lastSnapshot then
-                    logEvent("STATE " .. current)
-                    lastSnapshot = current
-                end
-                setLabel(DiagLabel, "Capture: ON | Events: " .. tostring(#events))
-            end
-            task.wait(0.2)
-        end
-    end)
-end
-env.StimmyFarmDiagnosticsScope()
-
 -- open the first tab
 pcall(function() Window:SelectTab(1) end)
 
@@ -7742,7 +7445,6 @@ env.AnimalFarmStop = function()
     if VisualsCleanup then pcall(VisualsCleanup) end
     stopHold()
     setNoclip(false)
-    setFarmIdleLock(false)
     if env.MovementCleanup then pcall(env.MovementCleanup) end
     Config.WaterWalkEnabled = false
     if env.WaterWalkCleanup then pcall(env.WaterWalkCleanup) end
