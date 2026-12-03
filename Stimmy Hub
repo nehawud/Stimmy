@@ -6278,8 +6278,9 @@ task.spawn(function()
 end)
 
 -- ================= TAB: MISC =================
-do -- Keep Misc controls scoped to avoid Luau's 200-local register limit.
-(function() -- Compile the entire Movement tab in its own function/register frame.
+-- Compile the entire Movement tab in its own function/register frame
+-- without consuming another local register in the main chunk.
+env.StimmyMovementTabScope = function()
 local MovementTab = Window:Tab({ Title = "Movement", Icon = "move" })
 hook(MovementTab)
 
@@ -6525,7 +6526,9 @@ env.MovementCleanup = function()
     stopFly()
     WalkspeedModifier.setEnabled(false)
 end
-end)() -- End isolated Movement tab function
+end -- End isolated Movement tab function
+env.StimmyMovementTabScope()
+env.StimmyMovementTabScope = nil
 
 
 local function stimmyScope8() -- Travel controls and diagnostics get their own Luau register frame.
