@@ -6491,7 +6491,7 @@ ConfigTab:Button({
     Callback = function() if loadConfig(SelectedAutoConfig, false) then refreshConfigDropdown() end end,
 })
 
-local AutoLoadLabel
+local AutoLoadLabel = nil
 local function updateAutoLoadLabel()
     setLabel(AutoLoadLabel, "Auto Load Config: " .. (AutoConfigName ~= "" and AutoConfigName or "None"))
 end
@@ -6534,10 +6534,7 @@ ConfigTab:Button({
     end,
 })
 
-local AutoLoadLabel = ConfigTab:Paragraph({ Title = "Auto Load Config: None" })
-local function updateAutoLoadLabel()
-    setLabel(AutoLoadLabel, "Auto Load Config: " .. (AutoConfigName ~= "" and AutoConfigName or "None"))
-end
+AutoLoadLabel = ConfigTab:Paragraph({ Title = "Auto Load Config: None" })
 env.RefreshStimmyConfigDropdown = refreshConfigDropdown
 env.UpdateStimmyAutoLoadLabel = updateAutoLoadLabel
 env.StimmyConfigDropdown = ConfigDropdown
