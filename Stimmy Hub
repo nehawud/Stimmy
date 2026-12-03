@@ -2248,10 +2248,12 @@ local function startAutoFarmRecoveryWatcher()
                     if not State.UnderMapRecovering then
                         State.UnderMapRecovering = true
                         State.Cancel = true
-                        Config.WaterWalkEnabled = false
-                        Values = Values or {}
-                        Values.WaterWalkEnabled = false
-                        if env.WaterWalkCleanup then pcall(env.WaterWalkCleanup) end
+                        if env.DisableWaterWalkForRecovery then
+                            pcall(env.DisableWaterWalkForRecovery)
+                        else
+                            Config.WaterWalkEnabled = false
+                            if env.WaterWalkCleanup then pcall(env.WaterWalkCleanup) end
+                        end
                         stopHold()
                         refreshNoclip()
                         setStatus("under map, waiting for game recovery")
@@ -6439,6 +6441,15 @@ end)()
             if waterPart then waterPart.CanCollide = false end
             waterWalkActive = false
         end
+    end
+    env.DisableWaterWalkForRecovery = function()
+        Config.WaterWalkEnabled = false
+        Values.WaterWalkEnabled = false
+        local element = Elements.WaterWalkEnabled
+        if element and element.el then
+            pcall(function() element.el:Set(false) end)
+        end
+        if env.WaterWalkCleanup then pcall(env.WaterWalkCleanup) end
     end
 end)()
 
