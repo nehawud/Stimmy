@@ -7466,7 +7466,7 @@ env.stimmyFarmDiagnosticsScope = function()
         if type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" then
             local previous
             local hookOk
-            hookOk = pcall(function()
+            hookOk, previous = pcall(function()
                 local hookClosure = function(target, ...)
                     local method = getnamecallmethod()
                     if method == "FireServer" or method == "InvokeServer" then
