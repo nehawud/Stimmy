@@ -828,10 +828,35 @@ local function foodPromptLoop(force, info)
         if not r then return end
         local gy = groundY(p.X, p.Z, r.Position.Y)
         local y = gy and (gy + standOff) or r.Position.Y
+        local target = Vector3.new(p.X, y, p.Z)
         local flat = Vector3.new(p.X - r.Position.X, 0, p.Z - r.Position.Z).Magnitude
         local spd = flat > Config.SearchStep * 3 and Config.TweenSpeed or Config.SearchSpeed
-        moveTo(Vector3.new(p.X, y, p.Z), false, promptNow, spd)
-        if promptNow() or not alive or State.Cancel then return end
+        moveTo(target, false, promptNow, spd)
+
+        -- The eat prompt is the game's confirmation that this search point is
+        -- beside edible grass. Snap directly onto that grounded point, then
+        -- keep the snap only if the eat prompt is still valid there.
+        if promptNow() then
+            local snapRoot = getRoot()
+            if snapRoot and gy and alive and not State.Cancel then
+                local oldCFrame = snapRoot.CFrame
+                local rotation = oldCFrame - oldCFrame.Position
+                snapRoot.CFrame = CFrame.new(target) * rotation
+                snapRoot.AssemblyLinearVelocity = Vector3.zero
+                snapRoot.AssemblyAngularVelocity = Vector3.zero
+                task.wait(0.1)
+                if not promptNow() then
+                    local currentRoot = getRoot()
+                    if currentRoot then
+                        currentRoot.CFrame = oldCFrame
+                        currentRoot.AssemblyLinearVelocity = Vector3.zero
+                        currentRoot.AssemblyAngularVelocity = Vector3.zero
+                    end
+                end
+            end
+            return
+        end
+        if not alive or State.Cancel then return end
 
         local r2 = getRoot()
         if not r2 then return end
