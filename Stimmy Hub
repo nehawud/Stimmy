@@ -2248,6 +2248,10 @@ local function startAutoFarmRecoveryWatcher()
                     if not State.UnderMapRecovering then
                         State.UnderMapRecovering = true
                         State.Cancel = true
+                        Config.WaterWalkEnabled = false
+                        Values = Values or {}
+                        Values.WaterWalkEnabled = false
+                        if env.WaterWalkCleanup then pcall(env.WaterWalkCleanup) end
                         stopHold()
                         refreshNoclip()
                         setStatus("under map, waiting for game recovery")
