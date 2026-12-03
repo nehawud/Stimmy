@@ -370,6 +370,8 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
         and (targetPos - root.Position).Unit or Vector3.zero
     local commandedDistance = 0
     local sampleStarted = tick()
+    local lastProgressPosition = root.Position
+    local lastProgressAt = tick()
     local sawUnstableMovement = false
     while alive do
         if State.UnderMapRecovering or (State.Cancel and not ignoreCancel) then return false end
@@ -391,6 +393,13 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
         local step = math.min(dist, spd * dt)
         root.CFrame = root.CFrame + delta.Unit * step
         root.AssemblyLinearVelocity = Vector3.zero
+
+        if (root.Position - lastProgressPosition).Magnitude >= 0.75 then
+            lastProgressPosition = root.Position
+            lastProgressAt = tick()
+        elseif tick() - lastProgressAt >= 2 then
+            return false
+        end
 
         if autoTune then
             commandedDistance += step
@@ -1080,7 +1089,7 @@ local function foodTerrainLoop(force, info)
                 if not arrived then
                     skip[curKey] = tick() + 120
                 else
-                    -- Keep the real arrival height if a tree or terrain pushed the character down.
+                    -- Keep the real arrival height if terrain or collision correction shifted the character.
                     local arrivedRoot = getRoot()
                     if arrivedRoot then target = arrivedRoot.Position end
                     startHold(target)
@@ -1625,13 +1634,12 @@ local function waterShoreLoop(force, info)
             if State.Cancel or not alive then stopHold(); return "stopped" end
 
             if not arrived then
-                -- A failed trip is treated as a normal failed shoreline attempt.
-                -- No speculative teleport/recovery is performed.
+                -- The movement helper already attempted one reposition after a stall.
+                -- Skip this shoreline briefly if that recovery did not hold.
                 skip[key] = tick() + 12
                 fails += 1
             else
-                -- Only accept arrival at the intended height; moveToShore validates
-                -- vertical alignment before allowing this drinking hold to begin.
+                -- Only begin drinking after moveToShore confirms arrival or a successful reposition.
                 local arrivedRoot = getRoot()
                 if arrivedRoot then target = arrivedRoot.Position end
                 -- the game cancels drinking unless you are looking at the water, so face the nearest water cell
