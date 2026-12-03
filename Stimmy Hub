@@ -260,198 +260,38 @@ local function getRoot()
     return char and char:FindFirstChild("HumanoidRootPart")
 end
 
--- ================= TREE-AWARE MOVEMENT =================
--- Only inspect actual tree assets under workspace.MapAssets. Foliage/plants
--- without "tree" in their name are deliberately ignored.
-local PathfindingService = game:GetService("PathfindingService")
-local TreeBounds, TreeBoundsUpdated = {}, 0
-local TreeMapAssets
-local TreeAddedConnection, TreeRemovingConnection
-
-local function invalidateTreeBounds(inst)
-    local mapAssets = TreeMapAssets or workspace:FindFirstChild("MapAssets")
-    if not mapAssets then
-        if inst and inst.Name == "MapAssets" then TreeBoundsUpdated = 0 end
-        return
-    end
-    if inst == mapAssets or inst:IsDescendantOf(mapAssets) then
-        TreeBoundsUpdated = 0
-    end
-end
-
-local function refreshTreeBounds()
-    local mapAssets = workspace:FindFirstChild("MapAssets")
-    if mapAssets ~= TreeMapAssets then
-        TreeMapAssets = mapAssets
-        TreeBoundsUpdated = 0
-        if TreeAddedConnection then TreeAddedConnection:Disconnect(); TreeAddedConnection = nil end
-        if TreeRemovingConnection then TreeRemovingConnection:Disconnect(); TreeRemovingConnection = nil end
-        if mapAssets then
-            TreeAddedConnection = mapAssets.DescendantAdded:Connect(function(inst)
-                invalidateTreeBounds(inst)
-            end)
-            TreeRemovingConnection = mapAssets.DescendantRemoving:Connect(function(inst)
-                invalidateTreeBounds(inst)
-            end)
-        end
-    end
-    -- Event invalidation catches streamed-in/out trees immediately. This short
-    -- fallback refresh also catches models whose bounds change without new instances.
-    if tick() - TreeBoundsUpdated < 2 then return end
-    TreeBoundsUpdated = tick()
-    local nextBounds, seen = {}, {}
-    if not mapAssets then TreeBounds = nextBounds; return end
-
-    local function addTree(inst)
-        if seen[inst] or not (inst:IsA("Model") or inst:IsA("BasePart")) then return end
-        seen[inst] = true
-        local ok, cf, size = pcall(function()
-            if inst:IsA("Model") then return inst:GetBoundingBox() end
-            return inst.CFrame, inst.Size
-        end)
-        if not ok or not cf or not size then return end
-        nextBounds[#nextBounds + 1] = {
-            instance = inst,
-            minX = cf.Position.X - size.X / 2,
-            maxX = cf.Position.X + size.X / 2,
-            minY = cf.Position.Y - size.Y / 2,
-            maxY = cf.Position.Y + size.Y / 2,
-            minZ = cf.Position.Z - size.Z / 2,
-            maxZ = cf.Position.Z + size.Z / 2,
-            center = cf.Position,
-        }
-    end
-
-    for _, folder in ipairs(mapAssets:GetDescendants()) do
-        local folderName = folder.Name:lower()
-        if folder:IsA("Folder") and (folderName == "bananatrees" or folderName == "palmtrees") then
-            for _, child in ipairs(folder:GetChildren()) do
-                addTree(child)
-            end
-        elseif folder.Name:lower():find("tree", 1, true)
-            and (folder:IsA("Model") or folder:IsA("BasePart")) then
-            local parent = folder.Parent
-            local coveredByTreeModel = false
-            while parent and parent ~= mapAssets do
-                if parent:IsA("Model") and parent.Name:lower():find("tree", 1, true) then
-                    coveredByTreeModel = true
-                    break
-                end
-                parent = parent.Parent
-            end
-            if not coveredByTreeModel then addTree(folder) end
-        end
-    end
-    TreeBounds = nextBounds
-end
-
-local function treeFootprintAt(pos, margin)
-    refreshTreeBounds()
-    margin = margin or 7
-    for _, tree in ipairs(TreeBounds) do
-        if pos.X >= tree.minX - margin and pos.X <= tree.maxX + margin
-            and pos.Z >= tree.minZ - margin and pos.Z <= tree.maxZ + margin then
-            return tree
-        end
-    end
-    return nil
-end
-
-local function underTreeAt(pos, margin)
-    local tree = treeFootprintAt(pos, margin)
-    return tree and pos.Y <= tree.maxY + 5 and pos.Y >= tree.minY - 10, tree
-end
-
-local function walkOutFromTree()
+-- Lock the character in place whenever Auto Eat/Drink is enabled but no refill
+-- is needed. The root is released before a refill cycle begins.
+local FarmIdleLockRoot, FarmIdleLockOriginalAnchored
+local function setFarmIdleLock(locked)
     local root = getRoot()
-    local char = LocalPlayer.Character
-    local humanoid = char and char:FindFirstChildOfClass("Humanoid")
-    if not root or not humanoid then return false end
-    local inside, tree = underTreeAt(root.Position, 5)
-    if not inside or not tree then return true end
-
-    local wasSearching = State.Searching
-    State.Searching = true -- disable farm noclip so Humanoid pathfinding can walk normally
-    refreshNoclip()
-    local directions = {
-        Vector3.new(1, 0, 0), Vector3.new(-1, 0, 0),
-        Vector3.new(0, 0, 1), Vector3.new(0, 0, -1),
-        Vector3.new(1, 0, 1).Unit, Vector3.new(-1, 0, 1).Unit,
-        Vector3.new(1, 0, -1).Unit, Vector3.new(-1, 0, -1).Unit,
-    }
-    local candidates = {}
-    for _, dir in ipairs(directions) do
-        local edgeX = dir.X >= 0 and tree.maxX or tree.minX
-        local edgeZ = dir.Z >= 0 and tree.maxZ or tree.minZ
-        local distanceX = math.abs(dir.X) > 0.1 and math.abs((edgeX - tree.center.X) / dir.X) or 0
-        local distanceZ = math.abs(dir.Z) > 0.1 and math.abs((edgeZ - tree.center.Z) / dir.Z) or 0
-        local edgeDistance = math.max(distanceX, distanceZ)
-        local point = tree.center + dir * (edgeDistance + 12)
-        candidates[#candidates + 1] = Vector3.new(point.X, root.Position.Y, point.Z)
-    end
-    table.sort(candidates, function(a, b)
-        return (a - root.Position).Magnitude < (b - root.Position).Magnitude
-    end)
-
-    local success = false
-    for _, candidate in ipairs(candidates) do
-        if not alive or State.Cancel or not root.Parent then break end
-        if not treeFootprintAt(candidate, 7) then
-            local rayParams = RaycastParams.new()
-            rayParams.FilterType = Enum.RaycastFilterType.Exclude
-            rayParams.FilterDescendantsInstances = { char, tree.instance }
-            local ground = workspace:Raycast(
-                Vector3.new(candidate.X, root.Position.Y + 100, candidate.Z),
-                Vector3.new(0, -250, 0), rayParams
-            )
-            if ground and ground.Material ~= Enum.Material.Water then
-                local goal = Vector3.new(candidate.X,
-                    ground.Position.Y + humanoid.HipHeight + root.Size.Y / 2, candidate.Z)
-                local path = PathfindingService:CreatePath({
-                    AgentRadius = math.max(2, root.Size.X / 2),
-                    AgentHeight = math.max(5, root.Size.Y + humanoid.HipHeight),
-                    AgentCanJump = true,
-                    WaypointSpacing = 4,
-                })
-                local computed = pcall(function() path:ComputeAsync(root.Position, goal) end)
-                if computed and path.Status == Enum.PathStatus.Success then
-                    local waypoints = path:GetWaypoints()
-                    local routeOK = #waypoints > 0
-                    for _, waypoint in ipairs(waypoints) do
-                        if not alive or State.Cancel then routeOK = false; break end
-                        local currentRoot = getRoot()
-                        if not currentRoot then routeOK = false; break end
-                        if waypoint.Action == Enum.PathWaypointAction.Jump then
-                            humanoid.Jump = true
-                        end
-                        humanoid:MoveTo(waypoint.Position)
-                        local deadline = tick() + math.max(4, (waypoint.Position - currentRoot.Position).Magnitude
-                            / math.max(humanoid.WalkSpeed, 8) * 2 + 3)
-                        while alive and not State.Cancel do
-                            currentRoot = getRoot()
-                            if not currentRoot or (currentRoot.Position - waypoint.Position).Magnitude < 3 then break end
-                            if tick() > deadline then routeOK = false; break end
-                            RunService.Heartbeat:Wait()
-                        end
-                        if not routeOK then break end
-                    end
-                    local finalRoot = getRoot()
-                    if routeOK and finalRoot and not underTreeAt(finalRoot.Position, 5) then
-                        success = true
-                        break
-                    end
-                end
-            end
+    if FarmIdleLockRoot and FarmIdleLockRoot ~= root then
+        if FarmIdleLockRoot.Parent then
+            FarmIdleLockRoot.Anchored = FarmIdleLockOriginalAnchored == true
         end
+        FarmIdleLockRoot, FarmIdleLockOriginalAnchored = nil, nil
     end
-
-    humanoid:MoveTo(root.Position)
-    State.Searching = wasSearching
-    refreshNoclip()
-    return success
+    if locked and root then
+        if FarmIdleLockRoot ~= root then
+            FarmIdleLockRoot = root
+            FarmIdleLockOriginalAnchored = root.Anchored
+        end
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+        root.Anchored = true
+    elseif FarmIdleLockRoot then
+        if FarmIdleLockRoot.Parent then
+            FarmIdleLockRoot.Anchored = FarmIdleLockOriginalAnchored == true
+        end
+        FarmIdleLockRoot, FarmIdleLockOriginalAnchored = nil, nil
+    end
 end
 
-
+local function refreshFarmIdleLock()
+    setFarmIdleLock((State.Drinking or State.Eating)
+        and not State.Busy and not State.GoingHome
+        and not State.RespawnRecovering and not State.UnderMapRecovering)
+end
 
 local noclipOn, touched = false, {}
 local noclipConn, noclipDescendantConn
@@ -612,14 +452,6 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
 end
 
 local function moveTo(targetPos, ignoreCancel, stopWhen, speed)
-    local root = getRoot()
-    if root and underTreeAt(root.Position, 5) then
-        setStatus("walking out from under tree before tweening")
-        if not walkOutFromTree() then
-            setStatus("couldn't find a clear path out from under tree")
-            return false
-        end
-    end
     return moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
 end
 
@@ -850,7 +682,6 @@ local function findClearGroundStandPoint(basePos, standOff, maxRadius, requireGr
         local ground, material = groundInfo(x, z, basePos.Y)
         if not ground or (requireGrass and material ~= Enum.Material.Grass) then return nil end
         local candidateGround = Vector3.new(x, ground, z)
-        if requireGrass and treeFootprintAt(candidateGround, 8) then return nil end
         if sourcePos and maxSourceDistance then
             local flatDistance = Vector3.new(x - sourcePos.X, 0, z - sourcePos.Z).Magnitude
             if flatDistance > maxSourceDistance then return nil end
@@ -1206,7 +1037,7 @@ local function foodTerrainLoop(force, info)
             local s = skip[grassKey(p)]
             if not (s and s > now) then
                 local standPoint = findClearGroundStandPoint(p, standOff, 9, true)
-                if standPoint and not treeFootprintAt(p, 8) then
+                if standPoint then
                     local d = (standPoint - from).Magnitude
                     if not bd or d < bd then bestP, bd = standPoint, d end
                 end
@@ -1220,7 +1051,7 @@ local function foodTerrainLoop(force, info)
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         if hum and GrassMats[hum.FloorMaterial] and promptOn("Food", true)
-            and not treeFootprintAt(root.Position, 8) then
+            then
             startHold(root.Position)
             atSpot = true
             best, lastProgress = readStat("Food") or 0, tick()
@@ -1339,7 +1170,7 @@ local function shoreStandPoint(cell, skip, now)
             local x, z = cell.X + math.cos(a) * rad, cell.Z + math.sin(a) * rad
             local key = grassKey(Vector3.new(x, 0, z))
             if not (skip[key] and skip[key] > now)
-                and not treeFootprintAt(Vector3.new(x, cell.Y, z), 8) then
+                then
                 local res = workspace:Raycast(Vector3.new(x, cell.Y + 8, z), Vector3.new(0, -24, 0), params)
                 if res and res.Material ~= Enum.Material.Water
                     and res.Position.Y > cell.Y - 2 and res.Position.Y < cell.Y + 3 then
@@ -1870,6 +1701,7 @@ local function rescueToShore()
     end
     State.GoingHome = true
     State.Busy, State.Cancel, State.InCycle, State.Searching = true, false, true, false
+    setFarmIdleLock(false)
     refreshNoclip()
     pcall(function()
         stopHold()
@@ -1891,13 +1723,14 @@ local function rescueToShore()
     State.Busy, State.InCycle = false, false
     refreshNoclip()
     State.GoingHome = false
+    refreshFarmIdleLock()
 end
 
 -- ================= REFILL CYCLE =================
 local function nearestGrassVector(from)
     local best, bestDistance
     local function consider(pos)
-        if typeof(pos) ~= "Vector3" or treeFootprintAt(pos, 8) then return end
+        if typeof(pos) ~= "Vector3" then return end
         local distance = (pos - from).Magnitude
         if not bestDistance or distance < bestDistance then best, bestDistance = pos, distance end
     end
@@ -2136,7 +1969,6 @@ local function foodCarcassLoop(force, info)
                                             local nearest, nearestDistance
                                             for _, point in ipairs(grassPoints) do
                                                 local distance = (point - afterRetreat.Position).Magnitude
-                                                if treeFootprintAt(point, 8) then distance = nil end
                                                 if distance and (not nearestDistance or distance < nearestDistance) then
                                                     nearest, nearestDistance = point, distance
                                                 end
@@ -2175,6 +2007,7 @@ local function runCycle(kind, force)
     -- before the new animal has finished loading. The scheduler will retry.
     if State.Busy or State.GoingHome or State.RespawnRecovering or State.UnderMapRecovering or not getRoot() then return end
     local info = Kinds[kind]
+    setFarmIdleLock(false)
     State.Busy, State.Cancel, State.InCycle = true, false, true
     State.CurrentKind = kind
     refreshNoclip()
@@ -2383,6 +2216,7 @@ local function runCycle(kind, force)
     State.Busy, State.InCycle, State.Searching = false, false, false
     State.CurrentKind, State.Cancel = nil, false
     refreshNoclip()
+    refreshFarmIdleLock()
     setStatus(finalMsg or "idle")
 end
 
@@ -2509,9 +2343,17 @@ task.spawn(function()
                     State.Busy, State.InCycle, State.Searching = false, false, false
                     stopHold()
                     refreshNoclip()
+                    refreshFarmIdleLock()
                 end
-            elseif Status == "idle" or Status:find("full$") or Status:find("^paused") then
-                setStatus(string.format("waiting, refills below %d%%", Config.RefillStart))
+            else
+                refreshFarmIdleLock()
+                if State.Drinking or State.Eating then
+                    if Status == "idle" or Status:find("full$") or Status:find("^paused") then
+                        setStatus(string.format("waiting, refills below %d%%", Config.RefillStart))
+                    end
+                else
+                    setFarmIdleLock(false)
+                end
             end
         end
     end
@@ -5383,6 +5225,7 @@ DrinkToggle = Tab:Toggle({
     Flag = "AutoDrink",
     Callback = function(v)
         State.Drinking = v
+        refreshFarmIdleLock()
         if not v and State.Busy and State.CurrentKind == "Water" then
             State.Cancel = true
             stopHold()
@@ -5400,6 +5243,7 @@ EatToggle = Tab:Toggle({
     Flag = "AutoEat",
     Callback = function(v)
         State.Eating = v
+        refreshFarmIdleLock()
         if not v and State.Busy and State.CurrentKind == "Food" then
             State.Cancel = true
             stopHold()
@@ -7629,6 +7473,7 @@ env.AnimalFarmStop = function()
     if VisualsCleanup then pcall(VisualsCleanup) end
     stopHold()
     setNoclip(false)
+    setFarmIdleLock(false)
     if env.MovementCleanup then pcall(env.MovementCleanup) end
     Config.WaterWalkEnabled = false
     if env.WaterWalkCleanup then pcall(env.WaterWalkCleanup) end
