@@ -739,87 +739,19 @@ end
 -- the live Drink prompt is also a valid arrival signal: tall animals and
 -- characters under canopy/tree geometry can reach the prompt before their
 -- root reaches the calculated ground-level stand point.
+-- Move to the shoreline with a direct, smooth root tween.
+-- Do not lift the character, create a support platform, or follow raycast ground:
+-- those corrections were pushing the animal off its natural ground position.
 local function moveToShore(targetPos, ignoreCancel, acceptPromptKind)
     local root = getRoot()
-    local char = LocalPlayer.Character
-    local hum = char and char:FindFirstChildOfClass("Humanoid")
-    if not root or not hum then return false end
+    if not root then return false end
 
-    -- Re-establish a safe starting height from the character's real bounding
-    -- box, rather than assuming HipHeight is correct when the feet are embedded.
     setNoclip(false)
-    local boxCF, boxSize = char:GetBoundingBox()
-    local standOff = root.Position.Y - (boxCF.Position.Y - boxSize.Y / 2)
-    local ground, groundMaterial = groundY(root.Position.X, root.Position.Z, root.Position.Y)
-    if ground and ground <= root.Position.Y + 1 and root.Position.Y - ground <= 18 then
-        local safeY = ground + standOff + 0.25
-        local rise = safeY - root.Position.Y
-        if rise > 0.15 and rise < 18 then
-            local startedAt = tick()
-            local startCF = root.CFrame
-            while alive and tick() - startedAt < 0.35 do
-                if State.Cancel and not ignoreCancel then return false end
-                local alpha = math.clamp((tick() - startedAt) / 0.35, 0, 1)
-                local currentRoot = getRoot()
-                if not currentRoot then return false end
-                currentRoot.CFrame = CFrame.new(
-                    startCF.Position.X,
-                    startCF.Position.Y + rise * (alpha * alpha * (3 - 2 * alpha)),
-                    startCF.Position.Z
-                ) * (startCF - startCF.Position)
-                currentRoot.AssemblyLinearVelocity = Vector3.zero
-                RunService.Heartbeat:Wait()
-            end
-            root = getRoot()
-            if not root then return false end
-        end
-    end
-    local platformTopY = root.Position.Y - standOff
-    local platform = Instance.new("Part")
-    platform.Name = "StimmyTravelPlatform"
-    platform.Size = Vector3.new(12, 1, 12)
-    platform.Anchored = true
-    platform.CanCollide = true
-    platform.CanTouch = false
-    platform.CanQuery = false
-    platform.Transparency = 1
-    platform.CFrame = CFrame.new(root.Position.X, platformTopY - 0.5, root.Position.Z)
-    platform.Parent = workspace
-
-    local platformConn = RunService.Heartbeat:Connect(function()
-        local currentRoot = getRoot()
-        if currentRoot and platform.Parent then
-            -- Follow the character's vertical tween as well as its horizontal
-            -- movement. This lets the support descend gradually with the
-            -- shoreline approach instead of staying high and dropping away
-            -- only when the trip platform is destroyed.
-            platformTopY = currentRoot.Position.Y - standOff
-            platform.CFrame = CFrame.new(
-                currentRoot.Position.X, platformTopY - 0.5, currentRoot.Position.Z
-            )
-        end
-    end)
-
-    local function cleanupTrip()
-        if platformConn then
-            platformConn:Disconnect()
-            platformConn = nil
-        end
-        if platform then
-            platform:Destroy()
-            platform = nil
-        end
-    end
-
-    -- moveToDirect is Stimmy's existing tween-style movement routine. Use its
-    -- normal speed tuning/cancellation behavior, and stop early on the
-    -- relevant prompt (Food for grass, Water for shoreline).
     local ok, arrived = pcall(function()
         return moveToDirect(targetPos, ignoreCancel, function()
             return acceptPromptKind ~= nil and promptOn(acceptPromptKind, true)
-        end, nil, true)
+        end, nil, false)
     end)
-    cleanupTrip()
     return ok and arrived == true
 end
 -- lazy expanding-ring search: nearest spots first, then further out
