@@ -48,7 +48,7 @@ local Config = {
     RefillStart = 90,    -- start refilling below this (raise to 100 to always top up)
     UrgentBelow = 50,    -- if the other enabled stat is below this, switch to it
     RefillTarget = 100,  -- keep going until this
-    TweenSpeed = 30,     -- studs per second (1-60)
+    TweenSpeed = 15,     -- studs per second (1-30)
     AutoTuneTweenSpeed = false,
     HeightOffset = 3,    -- how far above the source to stand
     StandMode = "surface_up",
@@ -6672,6 +6672,17 @@ end)()
         end,
     })
 
+    TravelTab:Section({ Title = "Travel Controls" })
+    TravelTab:Slider({
+        Title = "Travel Tween Speed",
+        Step = 1,
+        Value = { Min = 1, Max = 30, Default = 15 },
+        Flag = "TravelTweenSpeed",
+        Callback = function(value)
+            Config.TweenSpeed = math.clamp(tonumber(value) or 15, 1, 30)
+        end,
+    })
+
     TravelTab:Section({ Title = "Preset Destinations" })
     local LocationDropdown = TravelTab:Dropdown({
         Title = "Choose a Location",
@@ -7203,9 +7214,9 @@ SettingsTab:Section({ Title = "Movement" })
 SettingsTab:Slider({
     Title = "Tween Speed (studs/sec)",
     Step = 1,
-    Value = { Min = 1, Max = 60, Default = math.clamp(Config.TweenSpeed, 1, 60) },
+    Value = { Min = 1, Max = 30, Default = math.clamp(Config.TweenSpeed, 1, 30) },
     Flag = "TweenSpeed",
-    Callback = function(v) Config.TweenSpeed = math.clamp(v, 1, 60) end,
+    Callback = function(v) Config.TweenSpeed = math.clamp(v, 1, 30) end,
 })
 
 SettingsTab:Toggle({
