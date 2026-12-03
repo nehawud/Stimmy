@@ -6677,24 +6677,50 @@ end)()
             end
         end,
     })
+    local travelRunning = false
+    local travelCancelRequested = false
+
     TravelTab:Button({
         Title = "Travel",
         Callback = function()
+            if travelRunning then notify("Travel", "A trip is already in progress. Use Stop Travel to cancel it."); return end
             local destination = resolvedLocations[selectedLocation]
             if not destination then notify("Location not scanned", "Run Scan Map Locations first."); return end
             if not getRoot() then notify("Travel", "Your character is not ready."); return end
-            State.Cancel = false
-            notify("Travel", "Travelling to " .. selectedLocation .. "...")
+            travelCancelRequested = false
+            travelRunning = true
+            local destinationName = selectedLocation
+            notify("Travel", "Travelling to " .. destinationName .. "...")
             task.spawn(function()
                 local ok, result = pcall(function()
                     return moveTo(destination.position + Vector3.new(0, 3, 0), true, function()
-                        return not alive or not getRoot()
+                        return travelCancelRequested or not alive or not getRoot()
                     end, Config.TweenSpeed)
                 end)
-                if ok and result then notify("Travel", "Arrived at " .. selectedLocation .. ".")
-                elseif not ok then notify("Travel failed", tostring(result))
-                else notify("Travel", "Travel stopped or character unavailable.") end
+                travelRunning = false
+                if travelCancelRequested then
+                    notify("Travel", "Travel stopped.")
+                elseif not alive or not getRoot() then
+                    notify("Travel", "Travel ended because your character is unavailable.")
+                elseif ok and result then
+                    notify("Travel", "Arrived at " .. destinationName .. ".")
+                elseif not ok then
+                    notify("Travel failed", tostring(result))
+                else
+                    notify("Travel", "Travel did not complete.")
+                end
             end)
+        end,
+    })
+    TravelTab:Button({
+        Title = "Stop Travel",
+        Callback = function()
+            if not travelRunning then
+                notify("Travel", "There is no active trip to stop.")
+                return
+            end
+            travelCancelRequested = true
+            notify("Travel", "Stopping travel...")
         end,
     })
 end)()
