@@ -46,7 +46,8 @@ end
 -- ================= CONFIG / STATE =================
 local Config = {
     RefillStart = 90,    -- start refilling below this (raise to 100 to always top up)
-    UrgentBelow = 50,    -- if the other enabled stat is below this, switch to it
+    UrgentBelow = 50,    -- if the other enabled stat is below this, switch to it (only when StrictFocus is off)
+    StrictFocus = true,  -- once a refill (drink OR eat) starts, finish it to RefillTarget before switching to the other
     RefillTarget = 100,  -- keep going until this
     TweenSpeed = 15,     -- studs per second (1-30)
     AutoTuneTweenSpeed = false,
@@ -54,6 +55,11 @@ local Config = {
     StandMode = "surface_up",
     NoTeleport = false,
     StallTime = 4,       -- seconds without the stat rising before switching source
+    BadSpotRadius = 25,  -- studs: after a spot fails (no food gain / prompt flicker) Auto Eat stays this far from it
+    BadSpotTime = 90,    -- seconds a failed spot is avoided
+    FlipChanges = 4,     -- eat/stop prompt flips (with no food gain) within FlipWindow that mark a spot as bad
+    FlipWindow = 8,      -- seconds
+    ShoreAvoidDistance = 25, -- studs: Auto Eat ignores grass/carcasses this close to water (0 = off)
     FireInterval = 0.5,  -- seconds between remote calls
     VerifyPrompt = true, -- only trust a source if the "Click E to eat/drink" prompt shows
     PromptWait = 1.5,    -- seconds to wait for the prompt after arriving
@@ -83,7 +89,14 @@ local State = {
     ReturnBack = true, NoclipMove = true, MovementNoclip = false, TravelNoclip = false,
     Searching = false, ReturnFood = false, GoingHome = false, CurrentKind = nil,
     RespawnRecovering = false, UnderMapRecovering = false,
+    WantDrink = false, WantEat = false, -- what the Auto Drink / Auto Eat switches are set to
+    GrowPausedAt = 0,                   -- tick() when Auto Grow paused eat/drink; 0 = not paused
 }
+
+-- Auto Eat safety helpers (bad spots, shoreline check, prompt flicker detector). Kept on State so this
+-- crowded register frame does not need extra top-level locals.
+State.Guard = { BadSpots = {}, ShoreCache = {}, ShoreCount = 0, planes = {}, planesAt = 0,
+    leafReach = {}, leafGround = setmetatable({}, { __mode = "k" }) }
 
 local Spots = { Water = {}, Food = {} }                 -- learned spots {pos = Vector3}
 local Keywords = { Water = { "water" }, Food = {} }
@@ -193,6 +206,8 @@ end
 -- when both Auto Eat and Auto Drink are on: if the OTHER stat is urgent (low) while
 -- this one is fine, stop this cycle so the scheduler can run the other one
 local function shouldYield(kind)
+    -- strict focus: never abandon a running refill for the other one
+    if Config.StrictFocus then return false end
     if kind == "Water" and isFlamingo() then return false end
     local other = kind == "Water" and "Food" or "Water"
     if not State[Kinds[other].flag] then return false end
@@ -339,11 +354,22 @@ local function startHold(pos, face)
     end)
 end
 
+-- Level face point for startHold: aims at `target` but at the stand point's own height so the
+-- animal stays upright. Returns nil when the target is (almost) directly on top of the stand point.
+local function levelFace(standPos, target)
+    if typeof(target) ~= "Vector3" then return nil end
+    local flat = Vector3.new(target.X - standPos.X, 0, target.Z - standPos.Z)
+    if flat.Magnitude < 0.5 then return nil end
+    return Vector3.new(target.X, standPos.Y, target.Z)
+end
+
 -- Learned speeds are kept per animal for this session. The configured Tween Speed
 -- remains the upper limit, so Auto Tune never exceeds the user's chosen setting.
 local AutoTweenSpeeds = {}
 
-local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
+-- faceTravel (optional): snap the character's heading toward the point it is tweening to
+-- (horizontal only, so the animal stays upright) on every step of the trip.
+local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, faceTravel)
     local root = getRoot()
     if not root then return false end
 
@@ -370,6 +396,8 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
         and (targetPos - root.Position).Unit or Vector3.zero
     local commandedDistance = 0
     local sampleStarted = tick()
+    local lineStart = root.Position
+    local lineDir = (targetPos - lineStart).Magnitude > 0 and (targetPos - lineStart).Unit or Vector3.zero
     local lastProgressPosition = root.Position
     local lastProgressAt = tick()
     local sawUnstableMovement = false
@@ -391,8 +419,28 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed)
         if tick() > deadline then return false end
         local dt = RunService.Heartbeat:Wait()
         local step = math.min(dist, spd * dt)
-        root.CFrame = root.CFrame + delta.Unit * step
+        if faceTravel then
+            local newPos = root.Position + delta.Unit * step
+            local flat = Vector3.new(delta.X, 0, delta.Z)
+            if flat.Magnitude > 0.05 then
+                root.CFrame = CFrame.lookAt(newPos, newPos + flat.Unit)
+                root.AssemblyAngularVelocity = Vector3.zero
+            else
+                root.CFrame = root.CFrame + delta.Unit * step
+            end
+        else
+            root.CFrame = root.CFrame + delta.Unit * step
+        end
         root.AssemblyLinearVelocity = Vector3.zero
+        -- A noclipped character is not held up by the ground, so it sags a little every frame. Never let it
+        -- drift below the straight line to the target (that is what pushed it into the ground).
+        if lineDir ~= Vector3.zero then
+            local cur = root.Position
+            local lineY = lineStart.Y + lineDir.Y * (cur - lineStart):Dot(lineDir)
+            if cur.Y < lineY - 0.4 then
+                root.CFrame = root.CFrame + Vector3.new(0, lineY - cur.Y, 0)
+            end
+        end
 
         if (root.Position - lastProgressPosition).Magnitude >= 0.75 then
             lastProgressPosition = root.Position
@@ -640,9 +688,23 @@ local function groundInfo(x, z, refY)
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = { LocalPlayer.Character }
-    local res = workspace:Raycast(Vector3.new(x, refY + 50, z), Vector3.new(0, -200, 0), params)
-    if res and math.abs(res.Position.Y - refY) < 25 then
-        return res.Position.Y, res.Material, res.Instance
+    local origin = Vector3.new(x, refY + 50, z)
+    for _ = 1, 8 do
+        local res = workspace:Raycast(origin, Vector3.new(0, -(origin.Y - (refY - 150)), 0), params)
+        if not res then return nil end
+        local inst = res.Instance
+        -- tree canopy / branches above the spot, or parts you can walk through, are not the ground
+        local overhead = res.Position.Y > refY + 10
+        local nonSolid = inst ~= workspace.Terrain and inst:IsA("BasePart") and not inst.CanCollide
+        if overhead or nonSolid then
+            origin = Vector3.new(x, res.Position.Y - 0.2, z)
+            if origin.Y < refY - 150 then return nil end
+        else
+            if math.abs(res.Position.Y - refY) < 25 then
+                return res.Position.Y, res.Material, res.Instance
+            end
+            return nil
+        end
     end
     return nil
 end
@@ -685,14 +747,14 @@ end
 -- Move directly toward the selected point. If the tween fails to make it
 -- there (for example, the character gets pinned into terrain), try one direct
 -- reposition to the already-selected ground point instead of tree detection.
-local function moveToShore(targetPos, ignoreCancel)
+local function moveToShore(targetPos, ignoreCancel, faceTravel)
     local arrived = moveTo(targetPos, ignoreCancel, function()
         local currentRoot = getRoot()
         if not currentRoot then return false end
         local offset = currentRoot.Position - targetPos
         local horizontal = Vector3.new(offset.X, 0, offset.Z).Magnitude
         return horizontal < 1.25 and math.abs(offset.Y) < 3.5
-    end)
+    end, nil, faceTravel)
     if arrived or State.Cancel or State.UnderMapRecovering or not alive then
         return arrived
     end
@@ -740,11 +802,224 @@ local function genNext(g)
     return nil
 end
 
+-- ================= AUTO EAT SAFETY: bad spots + prompt flicker =================
+function State.Guard.flatDist(a, b)
+    return Vector3.new(a.X - b.X, 0, a.Z - b.Z).Magnitude
+end
+
+-- Remember a place where eating did not work so every food mode picks somewhere else.
+function State.Guard.markBad(pos, why)
+    if typeof(pos) ~= "Vector3" then return end
+    local G = State.Guard
+    G.BadSpots[#G.BadSpots + 1] = { pos = pos, expires = tick() + Config.BadSpotTime }
+    -- forget learned grass spots in the same area so "heading to saved food spot" never goes back
+    for i = #Spots.Food, 1, -1 do
+        if G.flatDist(Spots.Food[i].pos, pos) < Config.BadSpotRadius then table.remove(Spots.Food, i) end
+    end
+    if LastFood and G.flatDist(LastFood, pos) < Config.BadSpotRadius then LastFood = nil end
+    if why then setStatus(why) end
+end
+
+function State.Guard.isBad(pos)
+    local G, now = State.Guard, tick()
+    for i = #G.BadSpots, 1, -1 do
+        local b = G.BadSpots[i]
+        if b.expires <= now then
+            table.remove(G.BadSpots, i)
+        elseif G.flatDist(b.pos, pos) < Config.BadSpotRadius then
+            return true
+        end
+    end
+    return false
+end
+
+-- Watches the eat prompt while standing still. It reports true when the prompt keeps flipping between
+-- "press to eat" and "press to stop eating" (position problem) and the food bar is not going up.
+function State.Guard.newFlipDetector()
+    local G = State.Guard
+    local det = { changes = {}, mode = nil, anchor = nil, food = nil }
+    local function classify()
+        local on, txt = promptState()
+        if not on or not txt then return "off" end
+        local t = txt:lower()
+        if t:find("%f[%a]stop") or t:find("%f[%a]cancel") then return "stop" end
+        if t:find("%f[%a]eat") then return "eat" end
+        return "off"
+    end
+    function det.reset(pos)
+        det.changes, det.anchor = {}, pos
+        det.mode, det.food = classify(), readStat("Food")
+    end
+    function det.poll(pos)
+        local now = tick()
+        local mode, food = classify(), readStat("Food")
+        -- moved to a different place: start counting again
+        if pos and det.anchor and G.flatDist(pos, det.anchor) > 6 then
+            det.reset(pos)
+            return false
+        end
+        if pos and not det.anchor then det.anchor = pos end
+        -- real food progress means nothing is wrong
+        if food and det.food and food > det.food + 0.1 then det.changes = {} end
+        if food then det.food = food end
+        if det.mode ~= nil and mode ~= det.mode then det.changes[#det.changes + 1] = now end
+        det.mode = mode
+        while det.changes[1] and now - det.changes[1] > Config.FlipWindow do
+            table.remove(det.changes, 1)
+        end
+        return #det.changes >= Config.FlipChanges
+    end
+    det.reset(nil)
+    return det
+end
+
+-- Ground directly under the character. It casts from the character itself (not from high above it) and
+-- skips non-solid parts, so tree canopies / branches overhead are never mistaken for the ground.
+-- Returns nil when the result is implausible, so callers fall back to the character's hip height.
+function State.Guard.groundBelow(r0)
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { char }
+    local origin = r0.Position
+    for _ = 1, 8 do
+        local res = workspace:Raycast(origin, Vector3.new(0, -40, 0), params)
+        if not res then return nil end
+        local inst = res.Instance
+        if inst == workspace.Terrain or (inst:IsA("BasePart") and inst.CanCollide) then
+            local off = r0.Position.Y - res.Position.Y
+            local expected = hum and (hum.HipHeight + r0.Size.Y / 2) or Config.HeightOffset
+            if off < expected * 0.5 or off > expected * 2 + 2 then return nil end
+            return res.Position.Y
+        end
+        origin = res.Position - Vector3.new(0, 0.1, 0)
+    end
+    return nil
+end
+
+-- Where to stand for a carcass, in the order to try. A big animal standing on the middle of a SMALL carcass
+-- covers it completely and the eat prompt never shows, so small carcasses are approached from the side with the
+-- head over the carcass edge. Big carcasses are eaten from on top. Whatever comes first, the other spots follow
+-- as fallbacks, so a wrong size guess only costs about a second.
+function State.Guard.carcassSpots(inst, carcassPos, fromPos, standOff, centerGoal)
+    local char = LocalPlayer.Character
+    local root = getRoot()
+    if not char or not root then return { centerGoal } end
+
+    -- half length of an oriented box measured along a horizontal direction
+    local function halfAlong(cf, size, d)
+        return 0.5 * (math.abs(cf.RightVector:Dot(d)) * size.X
+            + math.abs(cf.UpVector:Dot(d)) * size.Y
+            + math.abs(cf.LookVector:Dot(d)) * size.Z)
+    end
+
+    local okC, ccf, csize = pcall(function() return inst:GetBoundingBox() end)
+    local okO, ocf, osize = pcall(function() return char:GetBoundingBox() end)
+    if not okC or not okO then return { centerGoal } end
+
+    -- direction from the carcass toward where we are coming from (we approach from that side)
+    local away = Vector3.new(fromPos.X - carcassPos.X, 0, fromPos.Z - carcassPos.Z)
+    if away.Magnitude < 0.5 then
+        local lk = root.CFrame.LookVector
+        away = Vector3.new(-lk.X, 0, -lk.Z)
+    end
+    if away.Magnitude < 0.1 then away = Vector3.new(1, 0, 0) end
+    local dir = away.Unit
+
+    -- our own length is measured along our forward direction
+    local lk = root.CFrame.LookVector
+    local fwd = Vector3.new(lk.X, 0, lk.Z)
+    fwd = fwd.Magnitude > 0.05 and fwd.Unit or Vector3.new(0, 0, 1)
+    local ownHalf = math.clamp(halfAlong(ocf, osize, fwd), 1, 60)
+    local carcassHalf = halfAlong(ccf, csize, dir)
+    local small = carcassHalf < ownHalf * 0.9
+
+    -- sign = +1 approach side, -1 opposite side. overlap = how far our head reaches past the carcass edge,
+    -- as a fraction of our half length.
+    local function sideSpot(sign, overlap)
+        local d = math.max(0, carcassHalf + ownHalf * (1 - overlap))
+        local p = carcassPos + dir * (sign * d)
+        local ground = groundInfo(p.X, p.Z, carcassPos.Y)
+        if not ground then return nil end
+        return Vector3.new(p.X, ground + standOff, p.Z)
+    end
+
+    local near, opposite = {}, {}
+    for _, overlap in ipairs({ 0.35, 0.7, 1.0 }) do
+        local sp = sideSpot(1, overlap)
+        if sp then near[#near + 1] = sp end
+    end
+    for _, overlap in ipairs({ 0.35, 0.7 }) do
+        local sp = sideSpot(-1, overlap)
+        if sp then opposite[#opposite + 1] = sp end
+    end
+
+    -- outer starting spot for the creep (see creepToPrompt): well outside the carcass on the approach side
+    local dStart = math.min(carcassHalf + ownHalf * 0.9, 40)
+    local startSpot
+    do
+        local p = carcassPos + dir * dStart
+        local ground = groundInfo(p.X, p.Z, carcassPos.Y)
+        if ground then startSpot = Vector3.new(p.X, ground + standOff, p.Z) end
+    end
+
+    local ordered = {}
+    if small then
+        ordered[#ordered + 1] = startSpot or centerGoal
+        ordered[#ordered + 1] = centerGoal
+    else
+        ordered[#ordered + 1] = centerGoal
+        for _, sp in ipairs(near) do ordered[#ordered + 1] = sp end
+    end
+    for _, sp in ipairs(opposite) do ordered[#ordered + 1] = sp end
+
+    -- drop spots that are practically the same place as one already in the list
+    local plan = {}
+    for _, sp in ipairs(ordered) do
+        local dup = false
+        for _, have in ipairs(plan) do
+            if (have - sp).Magnitude < 2 then dup = true; break end
+        end
+        if not dup and #plan < 6 then plan[#plan + 1] = sp end
+    end
+    return plan, { small = small and startSpot ~= nil, dir = dir, dStart = dStart }
+end
+
+-- Creeps from outside the carcass toward it in small steps. The eat prompt can show while the animal is still
+-- too far for eating to actually work, so at every step where the prompt shows it presses eat (tryEat) and only
+-- stays if eating really starts; otherwise it steps closer and tries again. Returns the spot where eating
+-- started, or nil if it never did (prompt never showed, or it vanished before eating worked).
+function State.Guard.creepToPrompt(active, carcassPos, geo, standOff, tryEat)
+    local step, settle = 2, 0.2
+    local seen, misses = false, 0
+    local d = geo.dStart
+    while d >= 0 and active() do
+        local p = carcassPos + geo.dir * d
+        local ground = groundInfo(p.X, p.Z, carcassPos.Y)
+        local pos = Vector3.new(p.X, (ground or (carcassPos.Y - 2)) + standOff, p.Z)
+        startHold(pos, levelFace(pos, carcassPos))
+        local t = tick() + settle
+        while active() and tick() < t do task.wait(0.05) end
+        if promptOn("Food", true) then
+            seen, misses = true, 0
+            if tryEat() then return pos end
+        elseif seen then
+            misses += 1
+            if misses >= 2 then break end -- went past the inner edge of the prompt band
+        end
+        d = d - step
+    end
+    return nil
+end
+
 local function foodPromptLoop(force, info)
     local ignoreUntil = 0
     local lastV, foodRise = readStat("Food"), 0
     local function promptNow()
         if tick() < ignoreUntil then return false end
+        local rr = getRoot()
+        if rr and State.Guard.isBad(rr.Position) then return false end
         local on, txt = promptState()
         if not on then return false end
         local t = txt:lower()
@@ -779,7 +1054,7 @@ local function foodPromptLoop(force, info)
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         if r0 then
-            local g0 = groundY(r0.Position.X, r0.Position.Z, r0.Position.Y)
+            local g0 = State.Guard.groundBelow(r0)
             if hum and hum.FloorMaterial ~= Enum.Material.Air and g0 then
                 standOff = r0.Position.Y - g0
             elseif hum then
@@ -812,6 +1087,9 @@ local function foodPromptLoop(force, info)
     local gen = makeGen(startPos)
     local holding = false
     local best, lastProgress = 0, tick()
+    local holdStart = 0
+    local flips = State.Guard.newFlipDetector()
+    local skipCount = 0
 
     local function leave()
         if holding then
@@ -826,12 +1104,30 @@ local function foodPromptLoop(force, info)
     local function searchMove(p)
         local r = getRoot()
         if not r then return end
+        local origin = r.Position
         local gy = groundY(p.X, p.Z, r.Position.Y)
         local y = gy and (gy + standOff) or r.Position.Y
+        local target = Vector3.new(p.X, y, p.Z)
+        -- never sweep into a spot that already failed, or by the shoreline
+        if State.Guard.isBad(target) or State.Guard.nearShoreline(target) then
+            skipCount += 1
+            if skipCount % 25 == 0 then task.wait() end
+            return
+        end
         local flat = Vector3.new(p.X - r.Position.X, 0, p.Z - r.Position.Z).Magnitude
         local spd = flat > Config.SearchStep * 3 and Config.TweenSpeed or Config.SearchSpeed
-        moveTo(Vector3.new(p.X, y, p.Z), false, promptNow, spd)
-        if promptNow() or not alive or State.Cancel then return end
+        moveTo(target, false, promptNow, spd, true)
+
+        if promptNow() then
+            local faceRoot = getRoot()
+            local direction = Vector3.new(target.X - origin.X, 0, target.Z - origin.Z)
+            if faceRoot and direction.Magnitude > 0.05 and alive and not State.Cancel then
+                faceRoot.CFrame = CFrame.lookAt(faceRoot.Position, faceRoot.Position + direction.Unit)
+                faceRoot.AssemblyAngularVelocity = Vector3.zero
+            end
+            return
+        end
+        if not alive or State.Cancel then return end
 
         local r2 = getRoot()
         if not r2 then return end
@@ -853,6 +1149,8 @@ local function foodPromptLoop(force, info)
         stopHold()
     end
 
+    local _candidateBase, _candidateSince = nil, 0
+
     while active() do
         local v = readStat("Food")
         if not v then leave(); return "can't read food stat" end
@@ -860,13 +1158,25 @@ local function foodPromptLoop(force, info)
         if not force and shouldYield("Food") then leave(); return "paused food, water is low" end
         root = getRoot()
 
+        -- "press to eat" <-> "press to stop eating" flicker with no food gain: this spot is bad
+        if flips.poll(root.Position) then
+            State.Guard.markBad(root.Position, "eat prompt flickering, trying another spot")
+            leave()
+            ignoreUntil = tick() + 3
+            gen = makeGen(root.Position)
+            flips.reset(root.Position)
+            continue
+        end
+
         if promptNow() or tick() - probeHit < 2 then
-            -- prompt is showing (or the probe worked): stop moving and eat
+            -- Original prompt-driven eating flow.
             if not holding then
                 holding = true
                 startHold(root.Position)
                 LastFood = root.Position
                 best, lastProgress = v, tick()
+                holdStart = v
+                flips.reset(root.Position)
                 local near = false
                 for _, sp in ipairs(Spots.Food) do
                     if (sp.pos - root.Position).Magnitude < 25 then near = true; break end
@@ -878,6 +1188,10 @@ local function foodPromptLoop(force, info)
             end
             if v > best + 0.1 then best, lastProgress, probeHit = v, tick(), tick() end
             if tick() - lastProgress > Config.StallTime then
+                -- found a spot but the food never went up here: avoid the area and look elsewhere
+                if best <= holdStart + 0.1 then
+                    State.Guard.markBad(root.Position, "food not rising here, trying another spot")
+                end
                 leave()
                 ignoreUntil = tick() + 3
             else
@@ -900,7 +1214,7 @@ local function foodPromptLoop(force, info)
                     for _, c in ipairs(Visited) do
                         if (c - sp.pos).Magnitude < Config.SearchRadius * 0.6 then seen = true; break end
                     end
-                    if not seen then
+                    if not seen and not State.Guard.isBad(sp.pos) and not State.Guard.nearShoreline(sp.pos) then
                         local d = (sp.pos - root.Position).Magnitude
                         if not bd or d < bd then nxt, bd = sp.pos, d end
                     end
@@ -910,7 +1224,7 @@ local function foodPromptLoop(force, info)
                     return "no grass found within search radius"
                 end
                 setStatus("heading to saved food spot")
-                moveTo(nxt, false, promptNow)
+                moveTo(nxt, false, promptNow, nil, true)
                 gen = makeGen(nxt)
             else
                 setStatus(string.format("searching for grass (ring %d studs)", gen.r))
@@ -965,7 +1279,7 @@ local function scanTerrainGrass(center)
 end
 
 -- confirms there really is grass terrain under (x, z) and returns the exact surface point
-local function grassGround(x, z, refY)
+local function _grassGround(x, z, refY)
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = { LocalPlayer.Character }
@@ -995,7 +1309,7 @@ local function foodTerrainLoop(force, info)
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         if r0 then
-            local g0 = groundY(r0.Position.X, r0.Position.Z, r0.Position.Y)
+            local g0 = State.Guard.groundBelow(r0)
             if hum and hum.FloorMaterial ~= Enum.Material.Air and g0 then
                 standOff = r0.Position.Y - g0
             elseif hum then
@@ -1019,6 +1333,8 @@ local function foodTerrainLoop(force, info)
     local skip = {}
     local best, lastProgress, promptLost = 0, tick(), nil
     local atSpot, curKey = false, nil
+    local spotStart = 0
+    local flips = State.Guard.newFlipDetector()
 
     local function pickTarget(from)
         local bestP, bd
@@ -1029,7 +1345,14 @@ local function foodTerrainLoop(force, info)
                 local standPoint = findClearGroundStandPoint(p, standOff, 9, true)
                 if standPoint then
                     local d = (standPoint - from).Magnitude
-                    if not bd or d < bd then bestP, bd = standPoint, d end
+                    if not bd or d < bd then
+                        -- skip grass near a failed spot or the shoreline (only checked when it would be the pick)
+                        if State.Guard.isBad(standPoint) or State.Guard.nearShoreline(standPoint) then
+                            skip[grassKey(p)] = now + 600
+                        else
+                            bestP, bd = standPoint, d
+                        end
+                    end
                 end
             end
         end
@@ -1044,6 +1367,8 @@ local function foodTerrainLoop(force, info)
             startHold(root.Position)
             atSpot = true
             best, lastProgress = readStat("Food") or 0, tick()
+            spotStart = best
+            flips.reset(root.Position)
             setStatus("eating grass")
         end
     end
@@ -1058,8 +1383,15 @@ local function foodTerrainLoop(force, info)
             if v > best + 0.1 then best, lastProgress = v, tick() end
             if promptOn("Food", true) then promptLost = nil else promptLost = promptLost or tick() end
             local lost = promptLost and tick() - promptLost > 2
-            if lost or tick() - lastProgress > Config.StallTime then
+            local rr = getRoot()
+            local flipping = rr and flips.poll(rr.Position)
+            if lost or flipping or tick() - lastProgress > Config.StallTime then
                 if curKey then skip[curKey] = tick() + 60 end
+                -- prompt flicker, or a spot where the food never went up: avoid the whole area
+                if rr and (flipping or best <= spotStart + 0.1) then
+                    State.Guard.markBad(rr.Position, flipping and "eat prompt flickering, trying another spot"
+                        or "food not rising here, trying another spot")
+                end
                 stopHold()
                 atSpot, curKey, promptLost = false, nil, nil
             else
@@ -1082,7 +1414,8 @@ local function foodTerrainLoop(force, info)
                 setStatus(string.format("going to grass (%.0f studs)", (target - r.Position).Magnitude))
                 State.Searching = false
                 refreshNoclip()
-                local arrived = moveToShore(target)
+                local travelFrom = r.Position
+                local arrived = moveToShore(target, nil, true)
                 State.Searching = true
                 refreshNoclip()
                 if State.Cancel or not alive then stopHold(); return "stopped", false end
@@ -1092,7 +1425,9 @@ local function foodTerrainLoop(force, info)
                     -- Keep the real arrival height if terrain or collision correction shifted the character.
                     local arrivedRoot = getRoot()
                     if arrivedRoot then target = arrivedRoot.Position end
-                    startHold(target)
+                    -- keep facing the way we travelled in from, i.e. toward the grass patch
+                    local ahead = target + (target - travelFrom)
+                    startHold(target, levelFace(target, ahead))
                     local t = tick()
                     while active() and tick() - t < Config.PromptWait and not promptOn("Food", true) do
                         task.wait(0.1)
@@ -1100,6 +1435,8 @@ local function foodTerrainLoop(force, info)
                     if promptOn("Food", true) then
                         atSpot, promptLost = true, nil
                         best, lastProgress = readStat("Food") or v, tick()
+                        spotStart = best
+                        flips.reset(target)
                         LastFood = target
                         setStatus("eating grass")
                     else
@@ -1188,6 +1525,75 @@ local function waterPlanes()
         if i.Name:lower():find("water", 1, true) then add(i) end
     end
     return list
+end
+
+-- true when water (terrain water or a flat water part) is within `margin` studs of `pos`.
+-- Auto Eat uses it so it never goes for grass/carcasses by the shoreline, where eating gets unreliable.
+function State.Guard.nearShoreline(pos, margin)
+    local G = State.Guard
+    margin = margin or Config.ShoreAvoidDistance
+    if typeof(pos) ~= "Vector3" or not margin or margin <= 0 then return false end
+    local key = math.floor(pos.X / 8) .. "," .. math.floor(pos.Y / 12) .. "," .. math.floor(pos.Z / 8)
+    local now = tick()
+    local cached = G.ShoreCache[key]
+    if cached and cached.margin == margin and cached.expires > now then return cached.near end
+
+    local near = false
+
+    -- terrain water: any water voxel within the margin (and close to this height)
+    pcall(function()
+        local lo = Vector3.new(pos.X - margin, pos.Y - 14, pos.Z - margin)
+        local hi = Vector3.new(pos.X + margin, pos.Y + 10, pos.Z + margin)
+        local mats = workspace.Terrain:ReadVoxels(Region3.new(lo, hi):ExpandToGrid(4), 4)
+        local size = mats.Size
+        for x = 1, size.X do
+            local mx = mats[x]
+            for y = 1, size.Y do
+                local my = mx[y]
+                for z = 1, size.Z do
+                    if my[z] == Enum.Material.Water then near = true; return end
+                end
+            end
+        end
+    end)
+
+    -- flat water parts: ground that dips below the water surface within the margin
+    if not near then
+        pcall(function()
+            if now - G.planesAt > 30 then
+                G.planes, G.planesAt = waterPlanes(), now
+            end
+            local ignore, tops = { LocalPlayer.Character }, {}
+            for _, part in ipairs(G.planes) do
+                if part.Parent then
+                    ignore[#ignore + 1] = part
+                    local top = part.Position.Y + part.Size.Y / 2
+                    if math.abs(top - pos.Y) <= 60 then tops[#tops + 1] = top end
+                end
+            end
+            if #tops == 0 then return end
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Exclude
+            params.FilterDescendantsInstances = ignore
+            params.IgnoreWater = true
+            for _, top in ipairs(tops) do
+                for _, rad in ipairs({ 0, margin * 0.5, margin }) do
+                    for k = 0, (rad == 0 and 0 or 7) do
+                        local a = k / 8 * 2 * math.pi
+                        local x, z = pos.X + math.cos(a) * rad, pos.Z + math.sin(a) * rad
+                        local res = workspace:Raycast(Vector3.new(x, pos.Y + 40, z),
+                            Vector3.new(0, -(pos.Y - top + 120), 0), params)
+                        if res and res.Position.Y < top - 0.3 then near = true; return end
+                    end
+                end
+            end
+        end)
+    end
+
+    if G.ShoreCount > 3000 then G.ShoreCache, G.ShoreCount = {}, 0 end
+    G.ShoreCount += 1
+    G.ShoreCache[key] = { near = near, margin = margin, expires = now + 60 }
+    return near
 end
 
 -- samples the terrain height around you on a grid; the shore is where land (at/above the water level)
@@ -1519,7 +1925,7 @@ local function waterShoreLoop(force, info)
         local char = LocalPlayer.Character
         local hum = char and char:FindFirstChildOfClass("Humanoid")
         if r0 then
-            local g0 = groundY(r0.Position.X, r0.Position.Z, r0.Position.Y)
+            local g0 = State.Guard.groundBelow(r0)
             if hum and hum.FloorMaterial ~= Enum.Material.Air and g0 then
                 standOff = r0.Position.Y - g0
             elseif hum then
@@ -1678,7 +2084,7 @@ local function waterShoreLoop(force, info)
 end
 
 -- panic button: stop everything and put you on dry ground next to the nearest water
-local function rescueToShore()
+local function _rescueToShore()
     if State.GoingHome then return end
     if State.Busy then
         State.Cancel = true
@@ -1804,6 +2210,268 @@ end
 
 local AutoTravelPlayers
 
+-- ================= LEAF EATERS (giraffe, brachiosaurus...) =================
+-- Tall browsers cannot eat grass. The game marks real food with CollectionService tags starting with
+-- "EdibleVegetation" (e.g. EdibleVegetationLeavesModel); the many other "Leaves" models are decoration.
+function State.Guard.isLeafEater()
+    local char = LocalPlayer.Character
+    if not char then return false end
+    local foodType = tostring(char:GetAttribute("FoodType") or ""):lower()
+    local name = tostring(char:GetAttribute("AnimalName") or ""):lower()
+    for _, word in ipairs({ "leaf", "leaves", "tree", "bush", "browse", "foliage" }) do
+        if foodType:find(word, 1, true) then return true end
+    end
+    return name == "giraffe" or name:find("brachio", 1, true) ~= nil
+end
+
+-- Every currently loaded edible leaf PIECE (the mesh parts inside the tagged models). Pieces are used instead of
+-- whole trees because one tree has leaf clusters at different heights, and what an animal can reach depends
+-- on the height of each cluster.
+function State.Guard.leafTargets()
+    local tagNames, seen, out = { EdibleVegetationLeavesModel = true }, {}, {}
+    pcall(function()
+        for _, tag in ipairs(CS:GetAllTags()) do
+            if tostring(tag):lower():find("^ediblevegetation") then tagNames[tag] = true end
+        end
+    end)
+    for tag in pairs(tagNames) do
+        for _, inst in ipairs(CS:GetTagged(tag)) do
+            if not seen[inst] and inst:IsDescendantOf(workspace) then
+                seen[inst] = true
+                local parts = {}
+                if inst:IsA("BasePart") then
+                    parts[1] = inst
+                else
+                    for _, d in ipairs(inst:GetDescendants()) do
+                        if d:IsA("BasePart") then parts[#parts + 1] = d end
+                    end
+                end
+                for _, part in ipairs(parts) do
+                    local sz = part.Size
+                    if sz.X + sz.Y + sz.Z > 1 and part.Transparency < 1 then
+                        out[#out + 1] = { inst = part, center = part.Position, cf = part.CFrame, size = sz }
+                    end
+                end
+            end
+        end
+    end
+    return out
+end
+
+-- Full height of my animal (head top to feet), used to judge which leaves it can reach.
+function State.Guard.animalHeight()
+    local char = LocalPlayer.Character
+    if not char then return 8 end
+    local ok, cf, size = pcall(function() return char:GetBoundingBox() end)
+    if not ok or not cf then return 8 end
+    local h = math.abs(cf.RightVector.Y) * size.X + math.abs(cf.UpVector.Y) * size.Y + math.abs(cf.LookVector.Y) * size.Z
+    return math.max(h, 2)
+end
+
+-- Reach window as ratios of my animal's height: a leaf piece can be eaten when its vertical span (measured from
+-- the ground) overlaps [lo, hi] x height. It starts as a guess and is widened every time eating really works
+-- on a piece outside it, so it learns per animal. A bigger animal moves the window up automatically.
+function State.Guard.leafWindow()
+    local G = State.Guard
+    local char = LocalPlayer.Character
+    local key = tostring((char and (char:GetAttribute("AnimalName") or char.Name)) or "?")
+    local w = G.leafReach[key]
+    if not w then
+        w = { lo = 0.45, hi = 1.2 }
+        G.leafReach[key] = w
+    end
+    return w
+end
+
+-- Ground height under a leaf piece (cached for a while; pieces do not move).
+function State.Guard.pieceGround(item, fromY)
+    local G = State.Guard
+    local c = G.leafGround[item.inst]
+    local now = tick()
+    if c and c.expires > now then return c.y or nil end
+    local y = G.terrainGround(item.center.X, item.center.Z, math.max(item.center.Y, fromY))
+    G.leafGround[item.inst] = { y = y or false, expires = now + 120 }
+    return y
+end
+
+-- Terrain height under (x, z). Trees and branches are ignored on purpose: a ray from above a canopy would
+-- otherwise hit the trunk or branches instead of the ground.
+function State.Guard.terrainGround(x, z, fromY)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Include
+    params.FilterDescendantsInstances = { workspace.Terrain }
+    local res = workspace:Raycast(Vector3.new(x, fromY + 400, z), Vector3.new(0, -1200, 0), params)
+    return res and res.Position.Y or nil
+end
+
+State.Guard.foodLeavesLoop = function(force, info)
+    local G = State.Guard
+    local function active()
+        return alive and not State.Cancel and (force or State[info.flag]) and getRoot() ~= nil
+    end
+    if promptState() == nil then
+        Cooldown.Food = tick() + 15
+        return "eat prompt GUI not found", false
+    end
+
+    State.Searching = true
+    refreshNoclip()
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local root = getRoot()
+    if not root then return "character root not found", false end
+    local standOff = hum and (hum.HipHeight + root.Size.Y / 2) or Config.HeightOffset
+    local skipped = {}
+    local trials = 0 -- leaf pieces outside the learned reach window tried this cycle
+    local best, lastProgress = readStat("Food") or 0, tick()
+
+    -- press eat and see whether eating really starts here (food rises, or the prompt becomes "stop eating")
+    local lastPress = 0
+    local function tryEat()
+        local startFood = readStat("Food") or 0
+        local t0, stopSince = tick(), nil
+        while active() do
+            if canFire("Food") and tick() - lastPress >= Config.FireInterval then
+                lastPress = tick()
+                fireSafe(info.fire)
+            end
+            task.wait(0.15)
+            if (readStat("Food") or startFood) > startFood + 0.1 then return true end
+            if promptStop("Food") then
+                stopSince = stopSince or tick()
+                if tick() - stopSince >= 1.5 then return true end
+            else
+                stopSince = nil
+                if tick() - t0 >= 0.8 then return false end
+            end
+            if tick() - t0 > 3.5 then return false end
+        end
+        return false
+    end
+
+    while active() do
+        local food = readStat("Food")
+        if not food then stopHold(); return "can't read food stat", false end
+        if food >= Config.RefillTarget then stopFoodAction(); stopHold(); return "food full", false end
+        if not force and shouldYield("Food") then stopHold(); return "paused food, water is low", false end
+
+        local from = getRoot().Position
+        local H = G.animalHeight()
+        local win = G.leafWindow()
+        local target, targetGround, targetDistance, targetInside, targetGap, targetRB, targetRT
+        for _, item in ipairs(G.leafTargets()) do
+            if not skipped[item.inst] then
+                local gy = G.pieceGround(item, from.Y)
+                if not gy then
+                    skipped[item.inst] = true
+                else
+                    -- vertical span of this leaf piece above the ground, as a fraction of my height
+                    local vHalf = 0.5 * (math.abs(item.cf.RightVector.Y) * item.size.X
+                        + math.abs(item.cf.UpVector.Y) * item.size.Y
+                        + math.abs(item.cf.LookVector.Y) * item.size.Z)
+                    local rb = (item.center.Y - vHalf - gy) / H
+                    local rt = (item.center.Y + vHalf - gy) / H
+                    local inside = rb <= win.hi and rt >= win.lo
+                    local gap = inside and 0 or (rb > win.hi and rb - win.hi or win.lo - rt)
+                    local flat = Vector3.new(item.center.X - from.X, 0, item.center.Z - from.Z).Magnitude
+                    -- pieces inside the reach window first (nearest wins), then the closest misses by gap
+                    local better
+                    if not target then
+                        better = true
+                    elseif inside and not targetInside then
+                        better = true
+                    elseif inside == targetInside then
+                        if inside then
+                            better = flat < targetDistance
+                        else
+                            better = gap < targetGap or (gap == targetGap and flat < targetDistance)
+                        end
+                    end
+                    if better then
+                        local ground = Vector3.new(item.center.X, gy, item.center.Z)
+                        if G.isBad(ground) or G.nearShoreline(ground + Vector3.new(0, standOff, 0)) then
+                            skipped[item.inst] = true
+                        else
+                            target, targetGround, targetDistance = item, ground, flat
+                            targetInside, targetGap, targetRB, targetRT = inside, gap, rb, rt
+                        end
+                    end
+                end
+            end
+        end
+
+        -- nothing inside the window: test a few of the nearest misses (success widens the window)
+        if target and not targetInside then
+            if trials >= 3 then
+                target = nil
+            else
+                trials += 1
+            end
+        end
+
+        if not target then
+            Cooldown.Food = tick() + 15
+            stopHold()
+            return "no leaves this animal can reach in the loaded map", false
+        end
+
+        setStatus(string.format("going to leaves (%.0f studs, %s)", targetDistance,
+            targetInside and "in reach" or "testing reach"))
+        stopHold()
+        -- come in from the side we are on; start just inside the canopy edge and creep toward the middle
+        local away = Vector3.new(from.X - targetGround.X, 0, from.Z - targetGround.Z)
+        if away.Magnitude < 0.5 then away = Vector3.new(1, 0, 0) end
+        local dir = away.Unit
+        local cf, size = target.cf, target.size
+        local half = 0.5 * (math.abs(cf.RightVector:Dot(dir)) * size.X
+            + math.abs(cf.UpVector:Dot(dir)) * size.Y
+            + math.abs(cf.LookVector:Dot(dir)) * size.Z)
+        local dStart = math.clamp(half * 0.9, 6, 45)
+        local startPos = targetGround + dir * dStart
+        local sg = groundInfo(startPos.X, startPos.Z, targetGround.Y)
+        local outer = Vector3.new(startPos.X, (sg or targetGround.Y) + standOff, startPos.Z)
+
+        State.Searching = false
+        refreshNoclip()
+        local arrived = moveTo(outer, nil, nil, nil, true)
+        State.Searching = true
+        refreshNoclip()
+        if not active() then stopHold(); return "stopped", false end
+
+        local spot
+        if arrived then
+            setStatus("moving in on the leaves")
+            spot = G.creepToPrompt(active, targetGround, { dir = dir, dStart = dStart }, standOff, tryEat)
+        end
+        if not active() then stopHold(); return "stopped", false end
+
+        if spot then
+            -- eating worked on this piece: remember its height so the reach window covers it from now on
+            win.hi = math.max(win.hi, targetRB)
+            win.lo = math.min(win.lo, targetRT)
+            best, lastProgress = readStat("Food") or food, tick()
+            setStatus("eating leaves")
+            local flips = G.newFlipDetector()
+            flips.reset(spot)
+            while active() do
+                local current = readStat("Food") or best
+                if current >= Config.RefillTarget then stopFoodAction(); stopHold(); return "food full", false end
+                if current > best + 0.1 then best, lastProgress = current, tick() end
+                local cr = getRoot()
+                if (cr and flips.poll(cr.Position)) or not promptOn("Food", false)
+                    or tick() - lastProgress > Config.StallTime then break end
+                if canFire("Food") then fireSafe(info.fire) end
+                task.wait(Config.FireInterval)
+            end
+        end
+        stopHold()
+        -- this tree is eaten up, out of reach or not actually food: look at the next one
+        skipped[target.inst] = true
+    end
+    stopHold()
+    return "stopped", false
+end
+
 local function foodCarcassLoop(force, info)
     local function active()
         return alive and not State.Cancel and (force or State[info.flag]) and getRoot() ~= nil
@@ -1837,6 +2505,11 @@ local function foodCarcassLoop(force, info)
         local priorityCarcass
         local priorityCarcassDistance
         for _, item in ipairs(carcasses) do
+            -- carcasses by the shoreline are not worth it
+            if not skipped[item.inst] and item.inst:IsDescendantOf(workspace)
+                and State.Guard.nearShoreline(item.pos) then
+                skipped[item.inst] = true
+            end
             if item.inst:IsDescendantOf(workspace) and not skipped[item.inst] then
                 local distance = (item.pos - from).Magnitude
                 if not targetDistance or distance < targetDistance then
@@ -1909,20 +2582,87 @@ local function foodCarcassLoop(force, info)
             stopHold()
             State.Searching = false
             refreshNoclip()
+            -- first stand spot is chosen from the carcass/animal sizes (beside a small carcass, on top of a big one)
+            -- Small-carcass positioning is for carnivores only. Omnivores only land here as a grass fallback and
+            -- keep the original behaviour (stand at the carcass).
+            local plan, geo = { goal }, nil
+            if getLocalDiet() == "Carnivore" then
+                plan, geo = State.Guard.carcassSpots(target.inst, target.pos, from, standOff, goal)
+            end
+            goal = plan[1]
             local arrived = moveTo(goal)
             State.Searching = true
             refreshNoclip()
             if not active() then stopHold(); return "stopped", false end
 
             if arrived then
-                startHold(goal)
-                local promptDeadline = tick() + Config.PromptWait
-                while active() and tick() < promptDeadline and not promptOn("Food", true) do
-                    task.wait(0.1)
+                -- try each stand spot until the eat prompt shows (it never shows while a big animal covers a small carcass)
+                local gotPrompt = false
+                -- Press eat and see whether eating really starts here (food rises, or the prompt turns into
+                -- "stop eating" and stays that way). If pressing does nothing the animal is still too far.
+                local lastPress = 0
+                local function tryEat()
+                    local startFood = readStat("Food") or 0
+                    local t0, stopSince = tick(), nil
+                    while active() do
+                        if canFire("Food") and tick() - lastPress >= Config.FireInterval then
+                            lastPress = tick()
+                            fireSafe(info.fire)
+                        end
+                        task.wait(0.15)
+                        if (readStat("Food") or startFood) > startFood + 0.1 then return true end
+                        if promptStop("Food") then
+                            stopSince = stopSince or tick()
+                            if tick() - stopSince >= 1.5 then return true end
+                        else
+                            stopSince = nil
+                            if tick() - t0 >= 0.8 then return false end
+                        end
+                        if tick() - t0 > 3.5 then return false end
+                    end
+                    return false
                 end
-                if promptOn("Food", true) then
+                local function creepIn()
+                    if gotPrompt or not geo or not active() then return end
+                    setStatus("moving in on the carcass")
+                    local spot = State.Guard.creepToPrompt(active, target.pos, geo, standOff, tryEat)
+                    if spot then goal, gotPrompt = spot, true end
+                end
+                -- small carcass: we are at the outer spot, creep inward until the prompt shows
+                if geo and geo.small then creepIn() end
+                for idx = (geo and geo.small) and 2 or 1, #plan do
+                    if gotPrompt or not active() then break end
+                    local spot = plan[idx]
+                    if idx > 1 then
+                        setStatus("repositioning to reach the carcass")
+                        stopHold()
+                        State.Searching = false
+                        refreshNoclip()
+                        moveTo(spot)
+                        State.Searching = true
+                        refreshNoclip()
+                        if not active() then break end
+                    end
+                    startHold(spot, levelFace(spot, target.pos))
+                    local waitFor = (idx == #plan) and Config.PromptWait or math.min(Config.PromptWait, 1.2)
+                    local promptDeadline = tick() + waitFor
+                    while active() and tick() < promptDeadline and not promptOn("Food", true) do
+                        task.wait(0.1)
+                    end
+                    if promptOn("Food", true) then
+                        goal = spot
+                        gotPrompt = true
+                        break
+                    end
+                end
+                -- big carcass whose centre spot gave no prompt: creep in from outside as a fallback
+                if not gotPrompt and geo and not geo.small then creepIn() end
+                if not active() then stopHold(); return "stopped", false end
+                if gotPrompt then
                     best, lastProgress = readStat("Food") or food, tick()
                     setStatus("eating carcass")
+                    local flips = State.Guard.newFlipDetector()
+                    flips.reset(goal)
                     while active() do
                         local current = readStat("Food") or best
                         if current >= Config.RefillTarget then
@@ -1953,14 +2693,16 @@ local function foodCarcassLoop(force, info)
                                             local nearest, nearestDistance
                                             for _, point in ipairs(grassPoints) do
                                                 local distance = (point - afterRetreat.Position).Magnitude
-                                                if not nearestDistance or distance < nearestDistance then
+                                                if (not nearestDistance or distance < nearestDistance)
+                                                    and not State.Guard.isBad(point)
+                                                    and not State.Guard.nearShoreline(point) then
                                                     nearest, nearestDistance = point, distance
                                                 end
                                             end
                                             if nearest then
                                                 local grassGoal = nearest + Vector3.new(0, standOff, 0)
                                                 setStatus("heading to nearest grass")
-                                                moveTo(grassGoal)
+                                                moveTo(grassGoal, nil, nil, nil, true)
                                             end
                                         end
                                     end
@@ -1969,7 +2711,9 @@ local function foodCarcassLoop(force, info)
                             return "food full", false
                         end
                         if current > best + 0.1 then best, lastProgress = current, tick() end
-                        if not promptOn("Food", false) or tick() - lastProgress > Config.StallTime then break end
+                        local cr = getRoot()
+                        if (cr and flips.poll(cr.Position)) or not promptOn("Food", false)
+                            or tick() - lastProgress > Config.StallTime then break end
                         if canFire("Food") then fireSafe(info.fire) end
                         task.wait(Config.FireInterval)
                     end
@@ -2027,6 +2771,10 @@ local function runCycle(kind, force)
                 end
                 setStatus("grass unavailable, searching for carcasses")
                 finalMsg = foodCarcassLoop(force, info)
+                return
+            elseif diet == "Herbivore" and State.Guard.isLeafEater() then
+                -- giraffe / brachiosaurus: leaves and bushes only, never grass
+                finalMsg = State.Guard.foodLeavesLoop(force, info)
                 return
             elseif Config.FoodMode == "Terrain Grass" then
                 local msg, fallback = foodTerrainLoop(force, info)
@@ -2300,6 +3048,12 @@ end
 -- relying on a one-time toggle callback to launch the first cycle.
 task.spawn(function()
     while alive and task.wait(0.5) do
+        -- Self-heal: the toggles are the source of truth. If State drifted from them (for example Auto Grow's
+        -- pause/resume saved a stale value) the switch looks ON but that refill would never start.
+        if not State.Busy and (State.GrowPausedAt == 0 or tick() - State.GrowPausedAt > 45) then
+            if State.Drinking ~= State.WantDrink then State.Drinking = State.WantDrink end
+            if State.Eating ~= State.WantEat then State.Eating = State.WantEat end
+        end
         if not State.RespawnRecovering and not State.UnderMapRecovering
             and not State.Busy and not State.GoingHome
             and (State.Eating or State.Drinking) and isAutoFarmReady() then
@@ -2326,8 +3080,16 @@ task.spawn(function()
                     stopHold()
                     refreshNoclip()
                 end
-            elseif Status == "idle" or Status:find("full$") or Status:find("^paused") then
-                setStatus(string.format("waiting, refills below %d%%", Config.RefillStart))
+            elseif Status == "idle" or Status:find("full$") or Status:find("^paused") or Status:find("^waiting") then
+                -- say WHY a low bar is not being refilled instead of a misleading generic message
+                local why
+                if State.Drinking and w and w < Config.RefillStart and tick() <= Cooldown.Water then
+                    why = string.format("water is low, retrying in %ds", math.ceil(Cooldown.Water - tick()))
+                elseif State.Eating and not isFlamingo() and f and f < Config.RefillStart and tick() <= Cooldown.Food then
+                    why = string.format("food is low, retrying in %ds", math.ceil(Cooldown.Food - tick()))
+                end
+                setStatus(why and ("waiting, " .. why)
+                    or string.format("waiting, refills below %d%%", Config.RefillStart))
             end
         end
     end
@@ -2388,6 +3150,7 @@ local autoFarmCharacterConn = LocalPlayer.CharacterAdded:Connect(function(charac
         State.CurrentKind = nil
         State.GoingHome = false
         State.Cancel = false
+        Cooldown.Water, Cooldown.Food = 0, 0 -- a new animal deserves fresh attempts
         refreshNoclip()
         task.wait(0.5)
         State.RespawnRecovering = false
@@ -5199,6 +5962,7 @@ DrinkToggle = Tab:Toggle({
     Flag = "AutoDrink",
     Callback = function(v)
         State.Drinking = v
+        State.WantDrink = v
         if not v and State.Busy and State.CurrentKind == "Water" then
             State.Cancel = true
             stopHold()
@@ -5216,6 +5980,7 @@ EatToggle = Tab:Toggle({
     Flag = "AutoEat",
     Callback = function(v)
         State.Eating = v
+        State.WantEat = v
         if not v and State.Busy and State.CurrentKind == "Food" then
             State.Cancel = true
             stopHold()
@@ -5660,8 +6425,13 @@ Tab:Button({ Title = "Clear Growth Tracker", Callback = function()
 end })
 
 local function pauseEatDrinkForGrowth()
-    AutoGrow.pausedEat = State.Eating
-    AutoGrow.pausedDrink = State.Drinking
+    -- Only snapshot on the FIRST pause. A second pause (retry) would otherwise save the already-paused
+    -- "false" values and leave Auto Eat / Auto Drink switched on in the UI but never running.
+    if State.GrowPausedAt == 0 then
+        AutoGrow.pausedEat = State.Eating
+        AutoGrow.pausedDrink = State.Drinking
+    end
+    State.GrowPausedAt = tick()
     State.Eating, State.Drinking = false, false
     if State.Busy then
         State.Cancel = true
@@ -5673,6 +6443,7 @@ end
 
 local function resumeEatDrinkAfterSpawn()
     State.Cancel = false
+    State.GrowPausedAt = 0
     State.Eating = AutoGrow.pausedEat
     State.Drinking = AutoGrow.pausedDrink
     if State.Drinking and not State.Busy then task.spawn(runCycle, "Water", false) end
@@ -5794,6 +6565,7 @@ Tab:Toggle({
             -- Keep both enabled after Auto Grow's temporary internal pause for reset/spawn.
             State.Eating = true
             State.Drinking = true
+            State.WantEat, State.WantDrink = true, true
             AutoGrow.pausedEat = true
             AutoGrow.pausedDrink = true
             if #AutoGrow.queue > 0 then spawnNextGrowthAnimal() end
@@ -6347,7 +7119,7 @@ env.stimmyScope8 = function() -- Travel controls and diagnostics get their own L
 
     env.stimmyScope9 = function() -- Isolate destination selection UI and its callbacks.
     TravelTab:Section({ Title = "Destinations" })
-    local LocationDropdown = TravelTab:Dropdown({
+    local _LocationDropdown = TravelTab:Dropdown({
         Title = "Choose a Location",
         Values = LocationNames,
         Multi = false,
@@ -6676,6 +7448,467 @@ MiscTab:Button({
 end
 env.stimmyScope12()
 env.stimmyScope12 = nil
+
+env.stimmyScope23 = function() -- Zoom Modifier keeps its state and callbacks in its own register frame.
+MiscTab:Section({ Title = "Camera" })
+
+local STEP_NAME = "StimmyInfiniteZoom"
+local zoomOn = false
+local zoomDistance = 100000
+local origMax, origMin = 0, 0.5
+local lastDist = nil        -- zoom distance the player had before anything interfered
+local pendingRestore = nil  -- distance to put the camera back at after the game reset the zoom limits
+local restoring = false     -- limits are pinned for one frame so the camera returns to pendingRestore
+local applying = false      -- true while WE write the limits, so our own writes are never mistaken for the game's
+local maxConn, minConn = nil, nil
+
+local function differs(a, b)
+    return math.abs(a - b) > 0.01
+end
+
+-- Write both limits in an order that never lets min exceed max.
+local function setLimits(minV, maxV)
+    applying = true
+    pcall(function()
+        if maxV >= LocalPlayer.CameraMaxZoomDistance then
+            LocalPlayer.CameraMaxZoomDistance = maxV
+            LocalPlayer.CameraMinZoomDistance = minV
+        else
+            LocalPlayer.CameraMinZoomDistance = minV
+            LocalPlayer.CameraMaxZoomDistance = maxV
+        end
+    end)
+    applying = false
+end
+
+local function limitsTampered()
+    return differs(LocalPlayer.CameraMaxZoomDistance, zoomDistance)
+        or differs(LocalPlayer.CameraMinZoomDistance, origMin)
+end
+
+-- The game (sprinting, abilities...) rewrote the zoom limits: put them back at once and remember where the
+-- camera was, so the zoom the player had is restored instead of snapping to the game's normal distance.
+local function onLimitsChanged()
+    if not zoomOn or applying or restoring or pendingRestore then return end
+    if limitsTampered() then
+        pendingRestore = lastDist
+        setLimits(origMin, zoomDistance)
+    end
+end
+
+-- Runs every frame BEFORE the camera updates.
+local function enforce()
+    if not zoomOn then return end
+    if restoring then
+        -- release the pin; the camera was already clamped to the pinned distance this past frame
+        restoring, pendingRestore = false, nil
+        setLimits(origMin, zoomDistance)
+        return
+    end
+    if not pendingRestore and limitsTampered() then
+        pendingRestore = lastDist
+        setLimits(origMin, zoomDistance)
+    end
+    if pendingRestore then
+        local d = math.max(0.5, pendingRestore)
+        setLimits(d, d) -- pin min = max = old distance: the camera clamps back to it this frame
+        restoring = true
+        return
+    end
+    local cam = workspace.CurrentCamera
+    if cam then lastDist = (cam.CFrame.Position - cam.Focus.Position).Magnitude end
+end
+
+local function enableZoom()
+    if zoomOn then return end
+    origMax, origMin = LocalPlayer.CameraMaxZoomDistance, LocalPlayer.CameraMinZoomDistance
+    zoomOn, lastDist, pendingRestore, restoring = true, nil, nil, false
+    setLimits(origMin, zoomDistance)
+    maxConn = LocalPlayer:GetPropertyChangedSignal("CameraMaxZoomDistance"):Connect(onLimitsChanged)
+    minConn = LocalPlayer:GetPropertyChangedSignal("CameraMinZoomDistance"):Connect(onLimitsChanged)
+    RunService:BindToRenderStep(STEP_NAME, Enum.RenderPriority.Camera.Value - 1, enforce)
+end
+
+local function disableZoom()
+    if not zoomOn then return end
+    zoomOn = false
+    if maxConn then maxConn:Disconnect(); maxConn = nil end
+    if minConn then minConn:Disconnect(); minConn = nil end
+    pcall(function() RunService:UnbindFromRenderStep(STEP_NAME) end)
+    pendingRestore, restoring = nil, false
+    setLimits(origMin, origMax)
+end
+
+MiscTab:Toggle({
+    Title = "Zoom Modifier",
+    Value = false,
+    Flag = "InfiniteZoom",
+    Callback = function(v)
+        if v then enableZoom() else disableZoom() end
+    end,
+})
+
+MiscTab:Slider({
+    Title = "Max Zoom Distance",
+    Step = 100,
+    Value = { Min = 500, Max = 100000, Default = 100000 },
+    Flag = "InfiniteZoomDistance",
+    Callback = function(v)
+        zoomDistance = v
+        if zoomOn and not restoring and not pendingRestore then setLimits(origMin, zoomDistance) end
+    end,
+})
+
+env.InfiniteZoomCleanup = disableZoom
+end
+env.stimmyScope23()
+env.stimmyScope23 = nil
+
+env.stimmyScope24 = function() -- Diagnostics: report dumpers for the game's folders, in their own register frame.
+MiscTab:Section({ Title = "Diagnostics" })
+
+local MAX_DEPTH = 14          -- how deep the tree dump goes
+local MAX_LINES = 7000        -- hard cap on tree lines so the file stays readable
+local MAX_GROUPS = 80         -- distinct (name, class) groups listed per parent
+local busy = false
+
+local function short(v: any, n: number?): string
+    local t = tostring(v)
+    n = n or 60
+    if #t > n then t = t:sub(1, n) .. "..." end
+    return (t:gsub("[\r\n]", " "))
+end
+
+local function attrText(inst: any, limit: number?): string
+    local ok, attrs = pcall(function() return inst:GetAttributes() end)
+    if not ok or type(attrs) ~= "table" or next(attrs) == nil then return "" end
+    local keys = {}
+    for k in pairs(attrs) do keys[#keys + 1] = tostring(k) end
+    table.sort(keys)
+    local parts = {}
+    for i, k in ipairs(keys) do
+        if i > (limit or 14) then parts[#parts + 1] = "..."; break end
+        parts[#parts + 1] = k .. "=" .. short(attrs[k])
+    end
+    return " {" .. table.concat(parts, ", ") .. "}"
+end
+
+local function tagList(inst: any): any
+    local ok, tags = pcall(function() return CS:GetTags(inst) end)
+    if ok and type(tags) == "table" and #tags > 0 then return tags end
+    return nil
+end
+
+local function describe(inst: any): string
+    local out = inst.Name .. " [" .. inst.ClassName .. "]"
+    pcall(function()
+        if inst:IsA("BasePart") then
+            local sz = inst.Size
+            out = out .. string.format(" size=(%.1f,%.1f,%.1f) mat=%s", sz.X, sz.Y, sz.Z, inst.Material.Name)
+            if inst:IsA("MeshPart") and inst.MeshId ~= "" then out = out .. " mesh=" .. short(inst.MeshId, 70) end
+        elseif inst:IsA("ProximityPrompt") then
+            out = out .. string.format(" action=%q object=%q enabled=%s maxDist=%s hold=%s", inst.ActionText,
+                inst.ObjectText, tostring(inst.Enabled), tostring(inst.MaxActivationDistance),
+                tostring(inst.HoldDuration))
+        elseif inst:IsA("ValueBase") then
+            out = out .. " value=" .. short(inst.Value)
+        end
+    end)
+    local tags = tagList(inst)
+    if tags then out = out .. " tags=[" .. table.concat(tags, ",") .. "]" end
+    return out .. attrText(inst)
+end
+
+-- "Tree_017" and "Tree_018" are the same kind of thing: strip trailing numbers so they group together
+local function normName(name: string): string
+    local n = name:gsub("[%s_%-%.%(%)]*%d+$", "")
+    if n == "" then n = name end
+    return n
+end
+
+local function breathe(counter: number)
+    if counter % 2500 == 0 then task.wait() end
+end
+
+-- ---- MainAssets tree (condensed: repeated siblings are grouped, only the first of each group is opened) ----
+local function dumpTree(root: any, lines: any)
+    local visited = 0
+    local function walk(inst: any, depth: number)
+        if #lines >= MAX_LINES then return end
+        local order, groups = {}, {}
+        for _, child in ipairs(inst:GetChildren()) do
+            local key = normName(child.Name) .. "|" .. child.ClassName
+            local g = groups[key]
+            if not g then
+                g = { first = child, count = 0 }
+                groups[key] = g
+                order[#order + 1] = key
+            end
+            g.count += 1
+        end
+        for i, key in ipairs(order) do
+            if #lines >= MAX_LINES then
+                lines[#lines + 1] = string.rep("  ", depth) .. "... (line cap reached, output truncated)"
+                return
+            end
+            if i > MAX_GROUPS then
+                lines[#lines + 1] = string.rep("  ", depth) .. string.format("... +%d more groups not listed", #order - MAX_GROUPS)
+                break
+            end
+            local g = groups[key]
+            local line = string.rep("  ", depth) .. describe(g.first)
+            if g.count > 1 then
+                line = line .. string.format("   <-- x%d siblings like this (first one shown)", g.count)
+            end
+            lines[#lines + 1] = line
+            visited += 1
+            breathe(visited)
+            if depth < MAX_DEPTH then walk(g.first, depth + 1) end
+        end
+    end
+    walk(root, 1)
+end
+
+local function topN(map: any, n: number, sortKey: string?): any
+    local arr = {}
+    for k, v in pairs(map) do arr[#arr + 1] = { key = k, val = v } end
+    table.sort(arr, function(a, b)
+        local av = sortKey and a.val[sortKey] or a.val
+        local bv = sortKey and b.val[sortKey] or b.val
+        if av == bv then return tostring(a.key) < tostring(b.key) end
+        return av > bv
+    end)
+    local out = {}
+    for i = 1, math.min(n, #arr) do out[i] = arr[i] end
+    return out
+end
+
+-- ---- whole-folder statistics ----
+local function dumpStats(root: any, lines: any)
+    local total: number = 0
+    local classes: any, tags: any, attrKeys: any, prompts: any, names: any = {}, {}, {}, {}, {}
+    for _, inst in ipairs(root:GetDescendants()) do
+        total += 1
+        classes[inst.ClassName] = (classes[inst.ClassName] or 0) + 1
+        local nn = normName(inst.Name)
+        names[nn] = (names[nn] or 0) + 1
+        local tl = tagList(inst)
+        if tl then for _, t in ipairs(tl) do tags[t] = (tags[t] or 0) + 1 end end
+        local okA, attrs = pcall(function() return inst:GetAttributes() end)
+        if okA and type(attrs) == "table" then
+            for k, v in pairs(attrs) do
+                local e = attrKeys[k]
+                if not e then e = { count = 0, sample = short(v, 40) }; attrKeys[k] = e end
+                e.count += 1
+            end
+        end
+        if inst:IsA("ProximityPrompt") then
+            local okP, key = pcall(function() return string.format("action=%q object=%q", inst.ActionText, inst.ObjectText) end)
+            if okP then
+                local e = prompts[key]
+                if not e then e = { count = 0, example = inst:GetFullName() }; prompts[key] = e end
+                e.count += 1
+            end
+        end
+        breathe(total)
+    end
+    lines[#lines + 1] = string.format("Total descendants: %d", total)
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "-- Instance classes (top 25) --"
+    for _, e in ipairs(topN(classes, 25)) do lines[#lines + 1] = string.format("  %-28s %d", e.key, e.val) end
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "-- CollectionService tags (top 40) --"
+    local anyTag = false
+    for _, e in ipairs(topN(tags, 40)) do anyTag = true; lines[#lines + 1] = string.format("  %-28s %d", e.key, e.val) end
+    if not anyTag then lines[#lines + 1] = "  (none)" end
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "-- Attribute keys (top 40), with a sample value --"
+    local anyAttr = false
+    for _, e in ipairs(topN(attrKeys, 40, "count")) do
+        anyAttr = true
+        lines[#lines + 1] = string.format("  %-28s x%d  e.g. %s", e.key, e.val.count, e.val.sample)
+    end
+    if not anyAttr then lines[#lines + 1] = "  (none)" end
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "-- ProximityPrompts by text (top 30) --"
+    local anyPrompt = false
+    for _, e in ipairs(topN(prompts, 30, "count")) do
+        anyPrompt = true
+        lines[#lines + 1] = string.format("  %s  x%d", e.key, e.val.count)
+        lines[#lines + 1] = "      e.g. " .. e.val.example
+    end
+    if not anyPrompt then lines[#lines + 1] = "  (none)" end
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "-- Most common names (numbers stripped, top 40) --"
+    for _, e in ipairs(topN(names, 40)) do lines[#lines + 1] = string.format("  %-28s %d", e.key, e.val) end
+end
+
+local function animalInfo(lines: any)
+    lines[#lines + 1] = "-- My animal --"
+    local char = LocalPlayer.Character
+    if not char then lines[#lines + 1] = "  (no character)"; return end
+    local okD, diet = pcall(getLocalDiet)
+    lines[#lines + 1] = "  character: " .. char.Name .. "   diet (script): " .. tostring(okD and diet or "?")
+    local all = attrText(char, 80)
+    lines[#lines + 1] = "  attributes:" .. (all ~= "" and all or " (none)")
+    local hum = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if hum then lines[#lines + 1] = string.format("  hipHeight=%.2f", hum.HipHeight) end
+    if root then lines[#lines + 1] = string.format("  rootSize=(%.1f,%.1f,%.1f)", root.Size.X, root.Size.Y, root.Size.Z) end
+    local okB, _, size = pcall(function() return char:GetBoundingBox() end)
+    if okB and size then lines[#lines + 1] = string.format("  boundingBox=(%.1f,%.1f,%.1f)", size.X, size.Y, size.Z) end
+end
+
+local function header(title: string): any
+    return {
+        "==== Stimmy diagnostics: " .. title .. " ====",
+        "time: " .. os.date("%Y-%m-%d %H:%M:%S") .. "   placeId=" .. tostring(game.PlaceId),
+        "",
+    }
+end
+
+local function saveReport(prefix: string, lines: any): (any, boolean, number)
+    local text = table.concat(lines, "\n")
+    local savedPath
+    if FS_OK and type(makefolder) == "function" and type(isfolder) == "function" then
+        if not isfolder(ROOT_DIR) then pcall(makefolder, ROOT_DIR) end
+        local folder = ROOT_DIR .. "/Diagnostics"
+        if not isfolder(folder) then pcall(makefolder, folder) end
+        local path = string.format("%s/%s_%d.txt", folder, prefix, os.time())
+        if pcall(writefile, path, text) then savedPath = path end
+    end
+    local copied = false
+    local clip = env.setclipboard or env.toclipboard
+    if type(clip) == "function" then copied = pcall(clip, text) end
+    return savedPath, copied, #text
+end
+
+local function announce(label: string, savedPath: any, copied: any, chars: any)
+    if savedPath or copied then
+        local where = {}
+        if savedPath then where[#where + 1] = "saved to your executor's workspace folder: " .. savedPath end
+        if copied then where[#where + 1] = "copied to clipboard" end
+        notify(label .. " done", table.concat(where, " | ") .. string.format(" (%d characters)", chars), 10)
+    else
+        notify(label .. " failed", "Could not write a file or use the clipboard in this executor.", 8)
+    end
+end
+
+local function findMainAssets(): (any, string?)
+    local direct = workspace:FindFirstChild("MainAssets")
+    if direct then return direct, "Workspace" end
+    for _, child in ipairs(workspace:GetChildren()) do
+        if child.Name:lower() == "mainassets" then return child, "Workspace" end
+    end
+    local deep = workspace:FindFirstChild("MainAssets", true)
+    if deep then return deep, "Workspace (nested)" end
+    local rs = game:GetService("ReplicatedStorage"):FindFirstChild("MainAssets", true)
+    if rs then return rs, "ReplicatedStorage" end
+    return nil
+end
+
+local function runMainAssets()
+    local root, where = findMainAssets()
+    local lines = header("MainAssets")
+    if not root then
+        lines[#lines + 1] = "MainAssets was NOT found in Workspace or ReplicatedStorage."
+        lines[#lines + 1] = ""
+        lines[#lines + 1] = "-- Workspace children --"
+        for _, child in ipairs(workspace:GetChildren()) do
+            lines[#lines + 1] = string.format("  %s [%s]  (%d children)", child.Name, child.ClassName, #child:GetChildren())
+        end
+        announce("MainAssets dump", saveReport("MainAssets_NOT_FOUND", lines))
+        return
+    end
+    lines[#lines + 1] = "found in: " .. where .. "  path: " .. root:GetFullName()
+    lines[#lines + 1] = ""
+    animalInfo(lines)
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "==== STATISTICS (whole folder) ===="
+    dumpStats(root, lines)
+    lines[#lines + 1] = ""
+    lines[#lines + 1] = "==== TREE (repeated siblings grouped; only the first of each group is opened) ===="
+    lines[#lines + 1] = describe(root)
+    dumpTree(root, lines)
+    announce("MainAssets dump", saveReport("MainAssets", lines))
+end
+
+-- ---- prompts near the player + what they are attached to (stand next to the tree/bush first) ----
+local function worldPos(inst: any): any
+    if not inst then return nil end
+    if inst:IsA("BasePart") then return inst.Position end
+    if inst:IsA("Attachment") then return inst.WorldPosition end
+    if inst:IsA("Model") then
+        local ok, cf = pcall(function() return inst:GetPivot() end)
+        if ok and cf then return cf.Position end
+    end
+    return nil
+end
+
+local function runNearby()
+    local char = LocalPlayer.Character
+    local root = char and char:FindFirstChild("HumanoidRootPart")
+    local lines = header("Nearby prompts + my animal")
+    animalInfo(lines)
+    lines[#lines + 1] = ""
+    if not root then
+        lines[#lines + 1] = "No character root, cannot look for nearby prompts."
+        announce("Nearby dump", saveReport("Nearby", lines))
+        return
+    end
+    local radius = 80
+    local found, scanned = {}, 0
+    for _, inst in ipairs(workspace:GetDescendants()) do
+        scanned += 1
+        if inst:IsA("ProximityPrompt") then
+            local pos = worldPos(inst.Parent)
+            if pos then
+                local dist = (pos - root.Position).Magnitude
+                if dist <= radius then found[#found + 1] = { prompt = inst, dist = dist } end
+            end
+        end
+        breathe(scanned)
+    end
+    table.sort(found, function(a, b) return a.dist < b.dist end)
+    lines[#lines + 1] = string.format("-- ProximityPrompts within %d studs (nearest first, max 40) --", radius)
+    if #found == 0 then lines[#lines + 1] = "  (none)" end
+    for i, e in ipairs(found) do
+        if i > 40 then lines[#lines + 1] = string.format("  ... +%d more", #found - 40); break end
+        lines[#lines + 1] = string.format("  [%.1f studs] %s", e.dist, e.prompt:GetFullName())
+        lines[#lines + 1] = "      " .. describe(e.prompt)
+        local node, depth = e.prompt.Parent, 0
+        while node and node ~= workspace and depth < 8 do
+            lines[#lines + 1] = "      ^ " .. describe(node)
+            node = node.Parent
+            depth += 1
+        end
+    end
+    announce("Nearby dump", saveReport("Nearby", lines))
+end
+
+local function guarded(label: string, fn: any)
+    if busy then notify("Diagnostics", "Another dump is still running.", 4); return end
+    busy = true
+    notify("Diagnostics", label .. ": scanning, this can take a few seconds...", 5)
+    task.spawn(function()
+        local ok, err = pcall(fn)
+        busy = false
+        if not ok then notify("Diagnostics error", short(err, 120), 8) end
+    end)
+end
+
+MiscTab:Button({
+    Title = "Dump MainAssets (file + clipboard)",
+    Callback = function() guarded("MainAssets", runMainAssets) end,
+})
+
+MiscTab:Button({
+    Title = "Dump Nearby Prompts + My Animal",
+    Callback = function() guarded("Nearby", runNearby) end,
+})
+end
+env.stimmyScope24()
+env.stimmyScope24 = nil
 end
 env.StimmyMiscTabScope()
 env.StimmyMiscTabScope = nil
@@ -6839,6 +8072,8 @@ env.stimmyScope14 = nil
 local function stimmySettingsTabScope()
 local SettingsTab = Window:Tab({ Title = "Settings", Icon = "settings" })
 hook(SettingsTab)
+
+local WindowOpen = true
 
 -- ================= TAB 3: MENU (minimize key) =================
 local function stimmyMenuTabScope()
@@ -7008,6 +8243,13 @@ SettingsTab:Slider({
     Callback = function(v) Config.RefillTarget = v end,
 })
 
+SettingsTab:Toggle({
+    Title = "Strict Focus (finish drinking OR eating before switching)",
+    Value = Config.StrictFocus,
+    Flag = "StrictFocus",
+    Callback = function(v) Config.StrictFocus = v end,
+})
+
 SettingsTab:Slider({
     Title = "Remote Interval (sec)",
     Step = 0.1,
@@ -7022,6 +8264,22 @@ SettingsTab:Slider({
     Value = { Min = 2, Max = 10, Default = Config.StallTime },
     Flag = "StallTime",
     Callback = function(v) Config.StallTime = v end,
+})
+
+SettingsTab:Slider({
+    Title = "Auto Eat: Avoid Shoreline Distance (studs, 0 = off)",
+    Step = 1,
+    Value = { Min = 0, Max = 60, Default = Config.ShoreAvoidDistance },
+    Flag = "ShoreAvoidDistance",
+    Callback = function(v) Config.ShoreAvoidDistance = v end,
+})
+
+SettingsTab:Slider({
+    Title = "Auto Eat: Avoid Failed Spot Radius (studs)",
+    Step = 1,
+    Value = { Min = 5, Max = 60, Default = Config.BadSpotRadius },
+    Flag = "BadSpotRadius",
+    Callback = function(v) Config.BadSpotRadius = v end,
 })
 
 SettingsTab:Toggle({
@@ -7448,6 +8706,7 @@ env.AnimalFarmStop = function()
     if env.MovementCleanup then pcall(env.MovementCleanup) end
     Config.WaterWalkEnabled = false
     if env.WaterWalkCleanup then pcall(env.WaterWalkCleanup) end
+    if env.InfiniteZoomCleanup then pcall(env.InfiniteZoomCleanup); env.InfiniteZoomCleanup = nil end
     if noclipConn then noclipConn:Disconnect() end
     if noclipDescendantConn then noclipDescendantConn:Disconnect() end
     if noclipCharacterConn then noclipCharacterConn:Disconnect() end
