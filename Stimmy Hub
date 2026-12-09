@@ -60,6 +60,10 @@ local Config = {
     FlipChanges = 4,     -- eat/stop prompt flips (with no food gain) within FlipWindow that mark a spot as bad
     FlipWindow = 8,      -- seconds
     ShoreAvoidDistance = 25, -- studs: Auto Eat ignores grass/carcasses this close to water (0 = off)
+    LeafPushback = 50,   -- studs: leaf eaters back away from the leaves this far after eating (0 = off)
+    LeafMinOverlap = 0.1, -- a leaf piece must put at least this much leaf (x the animal's height) inside its reach
+    LeafMinTreeTop = 0.9, -- the tree's leaves must reach at least this high (x the animal's height) above the ground
+    LeafMinScore = 0.5,  -- starting minimum tree size: canopy height x canopy width, in animal heights squared
     FireInterval = 0.5,  -- seconds between remote calls
     VerifyPrompt = true, -- only trust a source if the "Click E to eat/drink" prompt shows
     PromptWait = 1.5,    -- seconds to wait for the prompt after arriving
@@ -96,7 +100,13 @@ local State = {
 -- Auto Eat safety helpers (bad spots, shoreline check, prompt flicker detector). Kept on State so this
 -- crowded register frame does not need extra top-level locals.
 State.Guard = { BadSpots = {}, ShoreCache = {}, ShoreCount = 0, planes = {}, planesAt = 0,
-    leafReach = {}, leafGround = setmetatable({}, { __mode = "k" }) }
+    leafReach = {}, leafGround = setmetatable({}, { __mode = "k" }),
+    leafSupport = setmetatable({}, { __mode = "k" }),
+    leafTreeBoxes = setmetatable({}, { __mode = "k" }), -- whole-tree size, cached per leaf model
+    leafBad = setmetatable({}, { __mode = "k" }),       -- leaf models found too small to eat from: [model] = until
+    leafLearnData = {},                                 -- per animal: smallest tree worth going to
+    NonRockWords = { "tree", "trunk", "branch", "log", "bush", "leaf", "leaves", "vegetation", "foliage",
+        "plant", "palm", "wood", "stump" } }
 
 local Spots = { Water = {}, Food = {} }                 -- learned spots {pos = Vector3}
 local Keywords = { Water = { "water" }, Food = {} }
@@ -369,9 +379,47 @@ local AutoTweenSpeeds = {}
 
 -- faceTravel (optional): snap the character's heading toward the point it is tweening to
 -- (horizontal only, so the animal stays upright) on every step of the trip.
-local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, faceTravel)
+-- Height of the walkable surface under (x, z) for a tween that has to stay on the ground. `refY` is the height of
+-- the character right now; a surface up to `climb` studs above it still counts (a rock or ledge to climb up),
+-- anything higher is treated as an overhang / canopy and skipped, and parts you can walk through are ignored.
+function State.Guard.walkSurfaceY(x, z, refY, climb)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = { LocalPlayer.Character }
+    local floorY = refY - 500
+    local origin = Vector3.new(x, refY + climb + 60, z)
+    for _ = 1, 10 do
+        local res = workspace:Raycast(origin, Vector3.new(0, floorY - origin.Y, 0), params)
+        if not res then return nil end
+        local inst = res.Instance
+        local solid = inst == workspace.Terrain or (inst:IsA("BasePart") and inst.CanCollide)
+        if solid and res.Position.Y <= refY + climb then return res.Position.Y end
+        origin = Vector3.new(x, res.Position.Y - 0.2, z)
+        if origin.Y <= floorY then return nil end
+    end
+    return nil
+end
+
+-- stayGrounded (optional): follow the ground under the path instead of cutting straight through the air. The game
+-- snaps an animal back to its last ground position when it is carried through open air, so trips that must not do
+-- that (Auto Eat) use this. The animal keeps its normal standing height above the surface and lands exactly on
+-- targetPos; climbing up onto an obstacle that the destination sits on is fine.
+local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, faceTravel, stayGrounded)
     local root = getRoot()
     if not root then return false end
+
+    local groundOffset
+    if stayGrounded then
+        local groundChar = LocalPlayer.Character
+        local groundHum = groundChar and groundChar:FindFirstChildOfClass("Humanoid")
+        groundOffset = groundHum and (groundHum.HipHeight + root.Size.Y / 2) or Config.HeightOffset
+    end
+    -- the path direction: flat when staying grounded (height comes from the surface), full 3D otherwise
+    local function pathDelta(from)
+        local d = targetPos - from
+        if stayGrounded then d = Vector3.new(d.X, 0, d.Z) end
+        return d
+    end
 
     local requestedSpeed = math.max(1, speed or Config.TweenSpeed)
     local animalName = LocalPlayer.Character and LocalPlayer.Character:GetAttribute("AnimalName")
@@ -392,8 +440,8 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, faceTravel
     local t0 = tick()
     local deadline = t0 + startDistance / spd * 2 + 5
     local sampleOrigin = root.Position
-    local sampleDirection = (targetPos - root.Position).Magnitude > 0
-        and (targetPos - root.Position).Unit or Vector3.zero
+    local sampleDirection = pathDelta(root.Position).Magnitude > 0
+        and pathDelta(root.Position).Unit or Vector3.zero
     local commandedDistance = 0
     local sampleStarted = tick()
     local lineStart = root.Position
@@ -407,8 +455,14 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, faceTravel
         root = getRoot()
         if not root then return false end
         local delta = targetPos - root.Position
-        local dist = delta.Magnitude
+        local flatDelta = Vector3.new(delta.X, 0, delta.Z)
+        local dist = stayGrounded and flatDelta.Magnitude or delta.Magnitude
         if dist < 0.5 then
+            if stayGrounded then
+                -- land exactly on the destination (the callers pass ground-level points)
+                root.CFrame = CFrame.new(targetPos) * (root.CFrame - root.CFrame.Position)
+                root.AssemblyLinearVelocity = Vector3.zero
+            end
             -- Only probe a faster speed after the entire tween has completed.
             -- Any correction during this trip suppresses the increase.
             if autoTune and not sawUnstableMovement then
@@ -419,7 +473,20 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, faceTravel
         if tick() > deadline then return false end
         local dt = RunService.Heartbeat:Wait()
         local step = math.min(dist, spd * dt)
-        if faceTravel then
+        if stayGrounded then
+            local cur = root.Position
+            local heading = flatDelta.Unit
+            local nx, nz = cur.X + heading.X * step, cur.Z + heading.Z * step
+            local surface = State.Guard.walkSurfaceY(nx, nz, cur.Y, 10)
+            -- no surface found: hold the current height rather than diving
+            local newPos = Vector3.new(nx, surface and (surface + groundOffset) or cur.Y, nz)
+            if faceTravel then
+                root.CFrame = CFrame.lookAt(newPos, newPos + heading)
+                root.AssemblyAngularVelocity = Vector3.zero
+            else
+                root.CFrame = CFrame.new(newPos) * (root.CFrame - root.CFrame.Position)
+            end
+        elseif faceTravel then
             local newPos = root.Position + delta.Unit * step
             local flat = Vector3.new(delta.X, 0, delta.Z)
             if flat.Magnitude > 0.05 then
@@ -434,7 +501,7 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, faceTravel
         root.AssemblyLinearVelocity = Vector3.zero
         -- A noclipped character is not held up by the ground, so it sags a little every frame. Never let it
         -- drift below the straight line to the target (that is what pushed it into the ground).
-        if lineDir ~= Vector3.zero then
+        if not stayGrounded and lineDir ~= Vector3.zero then
             local cur = root.Position
             local lineY = lineStart.Y + lineDir.Y * (cur - lineStart):Dot(lineDir)
             if cur.Y < lineY - 0.4 then
@@ -466,7 +533,7 @@ local function moveToDirect(targetPos, ignoreCancel, stopWhen, speed, faceTravel
                 -- Recalculate the remaining travel allowance whenever the learned speed changes.
                 deadline = tick() + (targetPos - currentRoot.Position).Magnitude / spd * 2 + 5
                 sampleOrigin = currentRoot.Position
-                local nextDelta = targetPos - currentRoot.Position
+                local nextDelta = pathDelta(currentRoot.Position)
                 sampleDirection = nextDelta.Magnitude > 0 and nextDelta.Unit or Vector3.zero
                 commandedDistance = 0
                 sampleStarted = tick()
@@ -1010,7 +1077,7 @@ function State.Guard.creepToPrompt(active, carcassPos, geo, standOff, tryEat)
         end
         d = d - step
     end
-    return nil
+    return nil, seen
 end
 
 local function foodPromptLoop(force, info)
@@ -2249,7 +2316,7 @@ function State.Guard.leafTargets()
                 for _, part in ipairs(parts) do
                     local sz = part.Size
                     if sz.X + sz.Y + sz.Z > 1 and part.Transparency < 1 then
-                        out[#out + 1] = { inst = part, center = part.Position, cf = part.CFrame, size = sz }
+                        out[#out + 1] = { inst = part, model = inst, center = part.Position, cf = part.CFrame, size = sz }
                     end
                 end
             end
@@ -2304,6 +2371,248 @@ function State.Guard.terrainGround(x, z, fromY)
     return res and res.Position.Y or nil
 end
 
+-- True while a leaf piece is still there to eat. Leaves disappear after a while (like grass does), so every trip
+-- and eating loop re-checks this instead of trusting the piece that was picked earlier.
+function State.Guard.leafAlive(item)
+    local inst = item and item.inst
+    return inst ~= nil and inst.Parent ~= nil and inst:IsDescendantOf(workspace) and inst.Transparency < 1
+end
+
+-- True only for animals whose FoodType attribute is leaves. Grass eaters (and anything else) are not leaf animals.
+function State.Guard.hasLeavesFoodType()
+    local char = LocalPlayer.Character
+    if not char then return false end
+    local foodType = tostring(char:GetAttribute("FoodType") or ""):lower()
+    return foodType:find("leaf", 1, true) ~= nil or foodType:find("leaves", 1, true) ~= nil
+end
+
+-- Vegetation (trunks, branches, bushes...) is never counted as a rock a leaf could be perched on.
+function State.Guard.looksLikeVegetation(inst)
+    local node, depth = inst, 0
+    while node and node ~= workspace and depth < 4 do
+        local name = node.Name:lower()
+        for _, word in ipairs(State.Guard.NonRockWords) do
+            if name:find(word, 1, true) then return true end
+        end
+        node, depth = node.Parent, depth + 1
+    end
+    return false
+end
+
+-- Top of the wide solid thing (a rock, ledge, wall...) that a leaf piece sits on, or nil when it grows straight out
+-- of the terrain. The leaf's own tree is ignored, and so are thin / tall parts and anything named like a plant,
+-- so trunks and branches never count. Cached like pieceGround.
+function State.Guard.leafSupportY(item)
+    local G = State.Guard
+    local now = tick()
+    local cached = G.leafSupport[item.inst]
+    if cached and cached.expires > now then return cached.y or nil end
+    local y
+    pcall(function()
+        local tree = item.inst
+        while tree.Parent and tree.Parent ~= workspace and tree.Parent:IsA("Model") do tree = tree.Parent end
+        local ignore = { tree }
+        if LocalPlayer.Character then ignore[#ignore + 1] = LocalPlayer.Character end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        for _ = 1, 8 do
+            params.FilterDescendantsInstances = ignore
+            local res = workspace:Raycast(item.center, Vector3.new(0, -800, 0), params)
+            if not res then return end
+            local inst = res.Instance
+            if inst == workspace.Terrain then return end -- terrain is already the reference ground
+            if inst:IsA("BasePart") and inst.CanCollide and not G.looksLikeVegetation(inst) then
+                local sz = inst.Size
+                local narrow = math.min(sz.X, sz.Z)
+                if narrow >= 4 and sz.Y <= narrow * 3 then
+                    y = res.Position.Y
+                    return
+                end
+            end
+            ignore[#ignore + 1] = inst
+        end
+    end)
+    G.leafSupport[item.inst] = { y = y or false, expires = now + 120 }
+    return y
+end
+
+-- Size of the whole tree a leaf piece belongs to (its leaf model's bounding box): top and bottom height, and the
+-- widest horizontal extent. Falls back to the piece itself if the box cannot be read. Cached like pieceGround.
+function State.Guard.leafTreeBox(item)
+    local G = State.Guard
+    local model = item.model or item.inst
+    local now = tick()
+    local cached = G.leafTreeBoxes[model]
+    if cached and cached.expires > now then return cached end
+    local function extents(cf, size)
+        local vHalf = 0.5 * (math.abs(cf.RightVector.Y) * size.X + math.abs(cf.UpVector.Y) * size.Y
+            + math.abs(cf.LookVector.Y) * size.Z)
+        local widthX = math.abs(cf.RightVector.X) * size.X + math.abs(cf.UpVector.X) * size.Y
+            + math.abs(cf.LookVector.X) * size.Z
+        local widthZ = math.abs(cf.RightVector.Z) * size.X + math.abs(cf.UpVector.Z) * size.Y
+            + math.abs(cf.LookVector.Z) * size.Z
+        return cf.Position.Y + vHalf, cf.Position.Y - vHalf, math.max(widthX, widthZ)
+    end
+    local box = { expires = now + 120 }
+    box.top, box.bottom, box.width = extents(item.cf, item.size)
+    pcall(function()
+        local cf, size
+        if model:IsA("Model") then
+            cf, size = model:GetBoundingBox()
+        elseif model:IsA("BasePart") then
+            cf, size = model.CFrame, model.Size
+        end
+        if cf and size then box.top, box.bottom, box.width = extents(cf, size) end
+    end)
+    G.leafTreeBoxes[model] = box
+    return box
+end
+
+-- The smallest tree worth going to for the current animal (canopy height x canopy width, in animal heights squared).
+-- It starts at Config.LeafMinScore and only goes up, when a tree turns out to be too small to eat from.
+function State.Guard.leafLearn()
+    local G = State.Guard
+    local char = LocalPlayer.Character
+    local key = tostring((char and (char:GetAttribute("AnimalName") or char.Name)) or "?")
+    local learn = G.leafLearnData[key]
+    if not learn then
+        learn = { minScore = tonumber(Config.LeafMinScore) or 0.5 }
+        G.leafLearnData[key] = learn
+    end
+    return learn
+end
+
+-- The eat prompt showed at this tree but eating never worked properly (it would not start, or it kept switching on
+-- and off so the button had to be spammed): the tree is too small for this animal. Skip it for a while and learn
+-- to ignore trees about its size or smaller.
+function State.Guard.leafMarkTooSmall(item)
+    local G = State.Guard
+    local H = G.animalHeight()
+    local box = G.leafTreeBox(item)
+    local score = ((box.top - box.bottom) / H) * (box.width / H)
+    local learn = G.leafLearn()
+    learn.minScore = math.min(25, math.max(learn.minScore, score * 1.05))
+    G.leafBad[item.model or item.inst] = tick() + 600
+    setStatus("those leaves are too small, skipping them")
+end
+
+-- Picks the leaf piece to go to. Two things have to be right:
+--  * the TREE has to be big enough for this animal: its leaves reach at least LeafMinTreeTop x the animal's height
+--    and its canopy (height x width, in animal heights) is above the learned minimum, which rises whenever a tree
+--    turns out too small to eat from;
+--  * the PIECE has to put enough leaf (LeafMinOverlap x height) inside the animal's reach window.
+-- Pieces on higher ground than the approach (a ledge or hill to climb) and pieces perched on a rock far above the
+-- ground are dropped too: their height above the terrain under the rock would otherwise look like head height,
+-- most of all for big animals. Among the good pieces, bigger trees are preferred over merely nearer ones. With
+-- insideOnly nothing else is considered; otherwise, when no piece fits, a big piece just outside the window can be
+-- returned so the window can learn from it (then targetInside is false). Unusable pieces go into `skipped`.
+function State.Guard.pickLeaf(from, skipped, standOff, insideOnly)
+    local G = State.Guard
+    local H = G.animalHeight()
+    local win = G.leafWindow()
+    local learn = G.leafLearn()
+    local now = tick()
+    local minOverlap = tonumber(Config.LeafMinOverlap) or 0.1
+    local minTreeTop = tonumber(Config.LeafMinTreeTop) or 0.9
+    local perchTolerance = math.clamp(0.25 * H, 3, 10)
+    local target, targetGround, targetDistance, targetInside, targetGap, targetRB, targetRT, targetRank
+    for _, item in ipairs(G.leafTargets()) do
+        local badUntil = G.leafBad[item.model or item.inst]
+        if skipped[item.inst] or (badUntil and badUntil > now) then continue end
+        local gy = G.pieceGround(item, from.Y)
+        if not gy then
+            skipped[item.inst] = true
+            continue
+        end
+        local cf, size = item.cf, item.size
+        -- vertical span of this leaf piece above the ground, as a fraction of my height
+        local vHalf = 0.5 * (math.abs(cf.RightVector.Y) * size.X
+            + math.abs(cf.UpVector.Y) * size.Y
+            + math.abs(cf.LookVector.Y) * size.Z)
+        local rb = (item.center.Y - vHalf - gy) / H
+        local rt = (item.center.Y + vHalf - gy) / H
+        -- how much of the piece is inside the reach window, in animal heights
+        local overlap = math.max(0, math.min(rt, win.hi) - math.max(rb, win.lo))
+        local inside = overlap >= minOverlap
+        local gap = 0
+        if not inside then
+            if overlap > 0 then
+                gap = nil -- reaches into the window with too little leaf: not a candidate
+            elseif rb > win.hi then
+                gap = rb - win.hi
+            else
+                gap = win.lo - rt
+            end
+        end
+        if not (inside or (not insideOnly and gap ~= nil and gap <= 0.2)) then continue end
+
+        -- the whole tree must be big enough for this animal
+        local box = G.leafTreeBox(item)
+        local canopyHeight = (box.top - box.bottom) / H
+        local score = canopyHeight * (box.width / H)
+        if (box.top - gy) / H < minTreeTop or canopyHeight < 0.35 or score < learn.minScore then
+            skipped[item.inst] = true
+            continue
+        end
+
+        local flat = Vector3.new(item.center.X - from.X, 0, item.center.Z - from.Z).Magnitude
+        -- bigger trees count as nearer: a decent tree a bit further away beats a small one next to you
+        local rank = flat / (0.5 + math.min(score, 4))
+        local better
+        if not target then
+            better = true
+        elseif inside and not targetInside then
+            better = true
+        elseif inside == targetInside then
+            if inside then
+                better = rank < targetRank
+            else
+                better = gap < targetGap or (gap == targetGap and flat < targetDistance)
+            end
+        end
+        if better then
+            local ground = Vector3.new(item.center.X, gy, item.center.Z)
+            local supportY = G.leafSupportY(item)
+            -- how far the leaf's ground rises above the ground where the animal would come in from
+            local _, approachDist, approachOuter = G.leafApproach(item, ground, from, standOff)
+            local rise = gy - (approachOuter.Y - standOff)
+            if supportY and supportY > gy + perchTolerance then
+                skipped[item.inst] = true -- perched on a rock
+            elseif rise > 2 + 0.1 * H + 0.3 * approachDist then
+                skipped[item.inst] = true -- on higher ground: the animal would have to climb up to it
+            elseif G.isBad(ground) or G.nearShoreline(ground + Vector3.new(0, standOff, 0)) then
+                skipped[item.inst] = true
+            else
+                target, targetGround, targetDistance, targetRank = item, ground, flat, rank
+                targetInside, targetGap, targetRB, targetRT = inside, gap, rb, rt
+            end
+        end
+    end
+    return target, targetGround, targetDistance, targetInside, targetGap, targetRB, targetRT
+end
+
+-- Where to come in from: the side the animal is on, starting just inside the leaf piece's edge. Returns the
+-- horizontal direction (leaf -> animal side), the starting distance and the outer stand position.
+function State.Guard.leafApproach(target, targetGround, from, standOff)
+    local G = State.Guard
+    local away = Vector3.new(from.X - targetGround.X, 0, from.Z - targetGround.Z)
+    if away.Magnitude < 0.5 then away = Vector3.new(1, 0, 0) end
+    local dir = away.Unit
+    local cf, size = target.cf, target.size
+    local half = 0.5 * (math.abs(cf.RightVector:Dot(dir)) * size.X
+        + math.abs(cf.UpVector:Dot(dir)) * size.Y
+        + math.abs(cf.LookVector:Dot(dir)) * size.Z)
+    local dStart = math.clamp(half * 0.9, 6, 45)
+    local startPos = targetGround + dir * dStart
+    local sg = groundInfo(startPos.X, startPos.Z, targetGround.Y)
+    if not sg then
+        -- no ground near the leaf's height here (a ledge or cliff): use the real ground below instead of floating
+        sg = G.walkSurfaceY(startPos.X, startPos.Z, targetGround.Y + standOff, 10)
+    end
+    local outer = Vector3.new(startPos.X, (sg or targetGround.Y) + standOff, startPos.Z)
+    return dir, dStart, outer
+end
+
 State.Guard.foodLeavesLoop = function(force, info)
     local G = State.Guard
     local function active()
@@ -2324,6 +2633,35 @@ State.Guard.foodLeavesLoop = function(force, info)
     local skipped = {}
     local trials = 0 -- leaf pieces outside the learned reach window tried this cycle
     local best, lastProgress = readStat("Food") or 0, tick()
+    local lastLeaf -- approach side of the leaves eaten from last, so the animal can back away from them when full
+
+    -- After eating, step a few studs back from the leaves so the animal is out of range and cannot keep eating
+    -- them. Runs after the eat action has been stopped.
+    local function backAwayFromLeaves()
+        local leaf = lastLeaf
+        lastLeaf = nil
+        local pushback = tonumber(Config.LeafPushback) or 0
+        local r = getRoot()
+        if not leaf or pushback <= 0 or not r then return end
+        if not alive or State.Cancel or State.UnderMapRecovering then return end
+        -- the full distance first; if there is no ground or it is by the water, a shorter step back
+        local backSpot
+        for _, fraction in ipairs({ 1, 0.75, 0.5, 0.25 }) do
+            local p = r.Position + leaf.dir * (pushback * fraction)
+            local gy = groundInfo(p.X, p.Z, r.Position.Y) or G.walkSurfaceY(p.X, p.Z, r.Position.Y, 10)
+            if gy then
+                local candidate = Vector3.new(p.X, gy + standOff, p.Z)
+                if not G.nearShoreline(candidate) then backSpot = candidate; break end
+            end
+        end
+        if not backSpot then return end
+        setStatus("backing away from the leaves")
+        State.Searching = false
+        refreshNoclip()
+        moveTo(backSpot, nil, nil, nil, nil, true)
+        State.Searching = true
+        refreshNoclip()
+    end
 
     -- press eat and see whether eating really starts here (food rises, or the prompt becomes "stop eating")
     local lastPress = 0
@@ -2352,53 +2690,17 @@ State.Guard.foodLeavesLoop = function(force, info)
     while active() do
         local food = readStat("Food")
         if not food then stopHold(); return "can't read food stat", false end
-        if food >= Config.RefillTarget then stopFoodAction(); stopHold(); return "food full", false end
+        if food >= Config.RefillTarget then
+            stopFoodAction(); stopHold(); backAwayFromLeaves()
+            return "food full", false
+        end
         if not force and shouldYield("Food") then stopHold(); return "paused food, water is low", false end
+        lastLeaf = nil -- not full yet: any earlier leaves are done with
 
         local from = getRoot().Position
-        local H = G.animalHeight()
         local win = G.leafWindow()
-        local target, targetGround, targetDistance, targetInside, targetGap, targetRB, targetRT
-        for _, item in ipairs(G.leafTargets()) do
-            if not skipped[item.inst] then
-                local gy = G.pieceGround(item, from.Y)
-                if not gy then
-                    skipped[item.inst] = true
-                else
-                    -- vertical span of this leaf piece above the ground, as a fraction of my height
-                    local vHalf = 0.5 * (math.abs(item.cf.RightVector.Y) * item.size.X
-                        + math.abs(item.cf.UpVector.Y) * item.size.Y
-                        + math.abs(item.cf.LookVector.Y) * item.size.Z)
-                    local rb = (item.center.Y - vHalf - gy) / H
-                    local rt = (item.center.Y + vHalf - gy) / H
-                    local inside = rb <= win.hi and rt >= win.lo
-                    local gap = inside and 0 or (rb > win.hi and rb - win.hi or win.lo - rt)
-                    local flat = Vector3.new(item.center.X - from.X, 0, item.center.Z - from.Z).Magnitude
-                    -- pieces inside the reach window first (nearest wins), then the closest misses by gap
-                    local better
-                    if not target then
-                        better = true
-                    elseif inside and not targetInside then
-                        better = true
-                    elseif inside == targetInside then
-                        if inside then
-                            better = flat < targetDistance
-                        else
-                            better = gap < targetGap or (gap == targetGap and flat < targetDistance)
-                        end
-                    end
-                    if better then
-                        local ground = Vector3.new(item.center.X, gy, item.center.Z)
-                        if G.isBad(ground) or G.nearShoreline(ground + Vector3.new(0, standOff, 0)) then
-                            skipped[item.inst] = true
-                        else
-                            target, targetGround, targetDistance = item, ground, flat
-                            targetInside, targetGap, targetRB, targetRT = inside, gap, rb, rt
-                        end
-                    end
-                end
-            end
-        end
+        local target, targetGround, targetDistance, targetInside, _, targetRB, targetRT =
+            G.pickLeaf(from, skipped, standOff, false)
 
         -- nothing inside the window: test a few of the nearest misses (success widens the window)
         if target and not targetInside then
@@ -2419,49 +2721,70 @@ State.Guard.foodLeavesLoop = function(force, info)
             targetInside and "in reach" or "testing reach"))
         stopHold()
         -- come in from the side we are on; start just inside the canopy edge and creep toward the middle
-        local away = Vector3.new(from.X - targetGround.X, 0, from.Z - targetGround.Z)
-        if away.Magnitude < 0.5 then away = Vector3.new(1, 0, 0) end
-        local dir = away.Unit
-        local cf, size = target.cf, target.size
-        local half = 0.5 * (math.abs(cf.RightVector:Dot(dir)) * size.X
-            + math.abs(cf.UpVector:Dot(dir)) * size.Y
-            + math.abs(cf.LookVector:Dot(dir)) * size.Z)
-        local dStart = math.clamp(half * 0.9, 6, 45)
-        local startPos = targetGround + dir * dStart
-        local sg = groundInfo(startPos.X, startPos.Z, targetGround.Y)
-        local outer = Vector3.new(startPos.X, (sg or targetGround.Y) + standOff, startPos.Z)
+        local dir, dStart, outer = G.leafApproach(target, targetGround, from, standOff)
 
         State.Searching = false
         refreshNoclip()
-        local arrived = moveTo(outer, nil, nil, nil, true)
+        -- stay on the ground on the way, and give up on this piece the moment its leaves disappear
+        local arrived = moveTo(outer, nil, function() return not G.leafAlive(target) end, nil, true, true)
         State.Searching = true
         refreshNoclip()
         if not active() then stopHold(); return "stopped", false end
 
         local spot
-        if arrived then
+        if arrived and G.leafAlive(target) then
             setStatus("moving in on the leaves")
-            spot = G.creepToPrompt(active, targetGround, { dir = dir, dStart = dStart }, standOff, tryEat)
+            local promptShown
+            spot, promptShown = G.creepToPrompt(function() return active() and G.leafAlive(target) end, targetGround,
+                { dir = dir, dStart = dStart }, standOff, tryEat)
+            -- the eat prompt showed but eating never started, even up close: the tree is too small
+            if not spot and promptShown and active() and G.leafAlive(target) then
+                G.leafMarkTooSmall(target)
+            end
+        elseif not G.leafAlive(target) then
+            setStatus("those leaves are gone, picking others")
         end
         if not active() then stopHold(); return "stopped", false end
 
         if spot then
             -- eating worked on this piece: remember its height so the reach window covers it from now on
-            win.hi = math.max(win.hi, targetRB)
-            win.lo = math.min(win.lo, targetRT)
+            win.hi = math.min(1.6, math.max(win.hi, targetRB))
+            win.lo = math.max(0.3, math.min(win.lo, targetRT))
             best, lastProgress = readStat("Food") or food, tick()
+            lastLeaf = { dir = dir }
             setStatus("eating leaves")
             local flips = G.newFlipDetector()
             flips.reset(spot)
+            -- A tree big enough to eat from keeps the animal eating. When eating keeps switching off and on again
+            -- (the prompt flips between "eat" and "stop eating" over and over) the tree is too small, whatever the
+            -- food bar does, so count those switches and give the tree up.
+            local lastMode, switches = promptStop("Food"), {}
             while active() do
                 local current = readStat("Food") or best
-                if current >= Config.RefillTarget then stopFoodAction(); stopHold(); return "food full", false end
+                if current >= Config.RefillTarget then
+                    stopFoodAction(); stopHold(); backAwayFromLeaves()
+                    return "food full", false
+                end
                 if current > best + 0.1 then best, lastProgress = current, tick() end
                 local cr = getRoot()
                 if (cr and flips.poll(cr.Position)) or not promptOn("Food", false)
-                    or tick() - lastProgress > Config.StallTime then break end
+                    or not G.leafAlive(target) or tick() - lastProgress > Config.StallTime then break end
                 if canFire("Food") then fireSafe(info.fire) end
-                task.wait(Config.FireInterval)
+                local waitUntil = tick() + Config.FireInterval
+                repeat
+                    task.wait(0.1)
+                    local modeNow = promptStop("Food")
+                    if modeNow ~= lastMode then
+                        switches[#switches + 1] = tick()
+                        lastMode = modeNow
+                    end
+                until tick() >= waitUntil or not active()
+                while switches[1] and tick() - switches[1] > 6 do table.remove(switches, 1) end
+                if #switches >= 4 then
+                    stopFoodAction()
+                    G.leafMarkTooSmall(target)
+                    break
+                end
             end
         end
         stopHold()
@@ -2470,6 +2793,58 @@ State.Guard.foodLeavesLoop = function(force, info)
     end
     stopHold()
     return "stopped", false
+end
+
+-- After Auto Drink has refilled, a leaf eater goes to the nearest leaves it can reach (instead of the nearest
+-- grass, which it cannot eat). Tries the closest few pieces; leaves that vanish on the way are dropped and the
+-- next one is used. Returns true when the animal ended up at the leaves, false so the caller can use grass.
+function State.Guard.returnToLeaves()
+    local G = State.Guard
+    local function active()
+        return alive and not State.Cancel and not State.UnderMapRecovering and getRoot() ~= nil
+    end
+    local root = getRoot()
+    if not root or not active() then return false end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local standOff = hum and (hum.HipHeight + root.Size.Y / 2) or Config.HeightOffset
+    local skipped, reached = {}, false
+    for _ = 1, 3 do
+        if not active() then break end
+        local from = getRoot().Position
+        local target, targetGround = G.pickLeaf(from, skipped, standOff, true)
+        if not target then break end
+        setStatus("returning to nearest leaves")
+        local dir, dStart, outer = G.leafApproach(target, targetGround, from, standOff)
+        State.Searching = false
+        refreshNoclip()
+        local arrived = moveTo(outer, nil, function() return not G.leafAlive(target) end, nil, true, true)
+        if arrived and active() and G.leafAlive(target) then
+            -- creep in to where the eat prompt shows, so the animal stands where it can eat right away
+            State.Searching = true
+            refreshNoclip()
+            local spot = G.creepToPrompt(function() return active() and G.leafAlive(target) end, targetGround,
+                { dir = dir, dStart = dStart }, standOff, function() return true end)
+            stopHold()
+            State.Searching = false
+            refreshNoclip()
+            if spot then
+                reached = true
+            elseif active() and G.leafAlive(target) then
+                -- the prompt never showed: wait at the edge of the leaves instead
+                moveTo(outer, nil, nil, nil, true, true)
+                reached = true
+            end
+        end
+        if reached or not active() then break end
+        skipped[target.inst] = true -- gone or unreachable: try the next nearest piece
+    end
+    stopHold()
+    State.Searching = false
+    refreshNoclip()
+    local r = getRoot()
+    if r then r.AssemblyLinearVelocity = Vector3.zero end
+    return reached
 end
 
 local function foodCarcassLoop(force, info)
@@ -2590,7 +2965,7 @@ local function foodCarcassLoop(force, info)
                 plan, geo = State.Guard.carcassSpots(target.inst, target.pos, from, standOff, goal)
             end
             goal = plan[1]
-            local arrived = moveTo(goal)
+            local arrived = moveTo(goal, nil, nil, nil, nil, true)
             State.Searching = true
             refreshNoclip()
             if not active() then stopHold(); return "stopped", false end
@@ -2638,7 +3013,7 @@ local function foodCarcassLoop(force, info)
                         stopHold()
                         State.Searching = false
                         refreshNoclip()
-                        moveTo(spot)
+                        moveTo(spot, nil, nil, nil, nil, true)
                         State.Searching = true
                         refreshNoclip()
                         if not active() then break end
@@ -2682,8 +3057,13 @@ local function foodCarcassLoop(force, info)
                                 end
                                 if flatAway.Magnitude < 0.1 then flatAway = Vector3.new(1, 0, 0) end
                                 local retreatPoint = retreatRoot.Position + flatAway.Unit * 20
+                                -- put the retreat point on the ground (the tween lands exactly on it)
+                                local retreatGround = groundInfo(retreatPoint.X, retreatPoint.Z, retreatRoot.Position.Y)
+                                if retreatGround then
+                                    retreatPoint = Vector3.new(retreatPoint.X, retreatGround + standOff, retreatPoint.Z)
+                                end
                                 setStatus("retreating from carcass")
-                                moveTo(retreatPoint)
+                                moveTo(retreatPoint, nil, nil, nil, nil, true)
 
                                 if active() then
                                     local afterRetreat = getRoot()
@@ -2702,7 +3082,7 @@ local function foodCarcassLoop(force, info)
                                             if nearest then
                                                 local grassGoal = nearest + Vector3.new(0, standOff, 0)
                                                 setStatus("heading to nearest grass")
-                                                moveTo(grassGoal, nil, nil, nil, true)
+                                                moveTo(grassGoal, nil, nil, nil, true, true)
                                             end
                                         end
                                     end
@@ -2921,8 +3301,15 @@ local function runCycle(kind, force)
         local r = getRoot()
         -- Do not start a return trip after the user manually cancels a refill.
         if not State.Cancel and kind == "Water" and waterRefillComplete() and r then
-            local grassTarget = nearestGrassVector(r.Position)
-            if grassTarget then
+            -- only animals with the leaves FoodType go back to leaves; every other animal returns to grass
+            local atLeaves = State.Guard.hasLeavesFoodType() and State.Guard.returnToLeaves()
+            if not atLeaves then
+                r = getRoot()
+            end
+            local grassTarget = (not atLeaves and r) and nearestGrassVector(r.Position) or nil
+            if atLeaves then
+                setStatus("back at the leaves")
+            elseif grassTarget then
                 setStatus("returning to nearest grass")
                 moveTo(grassTarget, true)
                 r = getRoot()
@@ -3329,7 +3716,9 @@ local function tv3(t) return (type(t) == "table" and t.x and t.y and t.z) and Ve
 
 local function snapshot()
     local vals = {}
-    for flag, v in pairs(Values) do vals[flag] = v end
+    for flag, v in pairs(Values) do
+        if type(v) ~= "function" then vals[flag] = v end
+    end
     local function spotList(list)
         local out = {}
         for _, sp in ipairs(list) do out[#out + 1] = v3t(sp.pos) end
@@ -3380,6 +3769,7 @@ local function loadConfig(name, silent)
         if not silent then notify("Config load failed", "The config file is unreadable") end
         return false
     end
+    env.StimmyConfigBusy = tick() -- Auto Save waits while a config is being applied
     for flag, v in pairs(data.values or {}) do
         if flag == "MinKey" and applyConfigMinKey then
             pcall(applyConfigMinKey, v)
@@ -3406,6 +3796,7 @@ local function loadConfig(name, silent)
         end
         Cache.Food.t, Cache.Water.t = 0, 0
     end
+    env.StimmyConfigBusy = nil
     SelectedAutoConfig = name
     LoadedConfigName = name
     if saveConfigPrefs then saveConfigPrefs() end
@@ -7564,351 +7955,6 @@ end
 env.stimmyScope23()
 env.stimmyScope23 = nil
 
-env.stimmyScope24 = function() -- Diagnostics: report dumpers for the game's folders, in their own register frame.
-MiscTab:Section({ Title = "Diagnostics" })
-
-local MAX_DEPTH = 14          -- how deep the tree dump goes
-local MAX_LINES = 7000        -- hard cap on tree lines so the file stays readable
-local MAX_GROUPS = 80         -- distinct (name, class) groups listed per parent
-local busy = false
-
-local function short(v: any, n: number?): string
-    local t = tostring(v)
-    n = n or 60
-    if #t > n then t = t:sub(1, n) .. "..." end
-    return (t:gsub("[\r\n]", " "))
-end
-
-local function attrText(inst: any, limit: number?): string
-    local ok, attrs = pcall(function() return inst:GetAttributes() end)
-    if not ok or type(attrs) ~= "table" or next(attrs) == nil then return "" end
-    local keys = {}
-    for k in pairs(attrs) do keys[#keys + 1] = tostring(k) end
-    table.sort(keys)
-    local parts = {}
-    for i, k in ipairs(keys) do
-        if i > (limit or 14) then parts[#parts + 1] = "..."; break end
-        parts[#parts + 1] = k .. "=" .. short(attrs[k])
-    end
-    return " {" .. table.concat(parts, ", ") .. "}"
-end
-
-local function tagList(inst: any): any
-    local ok, tags = pcall(function() return CS:GetTags(inst) end)
-    if ok and type(tags) == "table" and #tags > 0 then return tags end
-    return nil
-end
-
-local function describe(inst: any): string
-    local out = inst.Name .. " [" .. inst.ClassName .. "]"
-    pcall(function()
-        if inst:IsA("BasePart") then
-            local sz = inst.Size
-            out = out .. string.format(" size=(%.1f,%.1f,%.1f) mat=%s", sz.X, sz.Y, sz.Z, inst.Material.Name)
-            if inst:IsA("MeshPart") and inst.MeshId ~= "" then out = out .. " mesh=" .. short(inst.MeshId, 70) end
-        elseif inst:IsA("ProximityPrompt") then
-            out = out .. string.format(" action=%q object=%q enabled=%s maxDist=%s hold=%s", inst.ActionText,
-                inst.ObjectText, tostring(inst.Enabled), tostring(inst.MaxActivationDistance),
-                tostring(inst.HoldDuration))
-        elseif inst:IsA("ValueBase") then
-            out = out .. " value=" .. short(inst.Value)
-        end
-    end)
-    local tags = tagList(inst)
-    if tags then out = out .. " tags=[" .. table.concat(tags, ",") .. "]" end
-    return out .. attrText(inst)
-end
-
--- "Tree_017" and "Tree_018" are the same kind of thing: strip trailing numbers so they group together
-local function normName(name: string): string
-    local n = name:gsub("[%s_%-%.%(%)]*%d+$", "")
-    if n == "" then n = name end
-    return n
-end
-
-local function breathe(counter: number)
-    if counter % 2500 == 0 then task.wait() end
-end
-
--- ---- MainAssets tree (condensed: repeated siblings are grouped, only the first of each group is opened) ----
-local function dumpTree(root: any, lines: any)
-    local visited = 0
-    local function walk(inst: any, depth: number)
-        if #lines >= MAX_LINES then return end
-        local order, groups = {}, {}
-        for _, child in ipairs(inst:GetChildren()) do
-            local key = normName(child.Name) .. "|" .. child.ClassName
-            local g = groups[key]
-            if not g then
-                g = { first = child, count = 0 }
-                groups[key] = g
-                order[#order + 1] = key
-            end
-            g.count += 1
-        end
-        for i, key in ipairs(order) do
-            if #lines >= MAX_LINES then
-                lines[#lines + 1] = string.rep("  ", depth) .. "... (line cap reached, output truncated)"
-                return
-            end
-            if i > MAX_GROUPS then
-                lines[#lines + 1] = string.rep("  ", depth) .. string.format("... +%d more groups not listed", #order - MAX_GROUPS)
-                break
-            end
-            local g = groups[key]
-            local line = string.rep("  ", depth) .. describe(g.first)
-            if g.count > 1 then
-                line = line .. string.format("   <-- x%d siblings like this (first one shown)", g.count)
-            end
-            lines[#lines + 1] = line
-            visited += 1
-            breathe(visited)
-            if depth < MAX_DEPTH then walk(g.first, depth + 1) end
-        end
-    end
-    walk(root, 1)
-end
-
-local function topN(map: any, n: number, sortKey: string?): any
-    local arr = {}
-    for k, v in pairs(map) do arr[#arr + 1] = { key = k, val = v } end
-    table.sort(arr, function(a, b)
-        local av = sortKey and a.val[sortKey] or a.val
-        local bv = sortKey and b.val[sortKey] or b.val
-        if av == bv then return tostring(a.key) < tostring(b.key) end
-        return av > bv
-    end)
-    local out = {}
-    for i = 1, math.min(n, #arr) do out[i] = arr[i] end
-    return out
-end
-
--- ---- whole-folder statistics ----
-local function dumpStats(root: any, lines: any)
-    local total: number = 0
-    local classes: any, tags: any, attrKeys: any, prompts: any, names: any = {}, {}, {}, {}, {}
-    for _, inst in ipairs(root:GetDescendants()) do
-        total += 1
-        classes[inst.ClassName] = (classes[inst.ClassName] or 0) + 1
-        local nn = normName(inst.Name)
-        names[nn] = (names[nn] or 0) + 1
-        local tl = tagList(inst)
-        if tl then for _, t in ipairs(tl) do tags[t] = (tags[t] or 0) + 1 end end
-        local okA, attrs = pcall(function() return inst:GetAttributes() end)
-        if okA and type(attrs) == "table" then
-            for k, v in pairs(attrs) do
-                local e = attrKeys[k]
-                if not e then e = { count = 0, sample = short(v, 40) }; attrKeys[k] = e end
-                e.count += 1
-            end
-        end
-        if inst:IsA("ProximityPrompt") then
-            local okP, key = pcall(function() return string.format("action=%q object=%q", inst.ActionText, inst.ObjectText) end)
-            if okP then
-                local e = prompts[key]
-                if not e then e = { count = 0, example = inst:GetFullName() }; prompts[key] = e end
-                e.count += 1
-            end
-        end
-        breathe(total)
-    end
-    lines[#lines + 1] = string.format("Total descendants: %d", total)
-    lines[#lines + 1] = ""
-    lines[#lines + 1] = "-- Instance classes (top 25) --"
-    for _, e in ipairs(topN(classes, 25)) do lines[#lines + 1] = string.format("  %-28s %d", e.key, e.val) end
-    lines[#lines + 1] = ""
-    lines[#lines + 1] = "-- CollectionService tags (top 40) --"
-    local anyTag = false
-    for _, e in ipairs(topN(tags, 40)) do anyTag = true; lines[#lines + 1] = string.format("  %-28s %d", e.key, e.val) end
-    if not anyTag then lines[#lines + 1] = "  (none)" end
-    lines[#lines + 1] = ""
-    lines[#lines + 1] = "-- Attribute keys (top 40), with a sample value --"
-    local anyAttr = false
-    for _, e in ipairs(topN(attrKeys, 40, "count")) do
-        anyAttr = true
-        lines[#lines + 1] = string.format("  %-28s x%d  e.g. %s", e.key, e.val.count, e.val.sample)
-    end
-    if not anyAttr then lines[#lines + 1] = "  (none)" end
-    lines[#lines + 1] = ""
-    lines[#lines + 1] = "-- ProximityPrompts by text (top 30) --"
-    local anyPrompt = false
-    for _, e in ipairs(topN(prompts, 30, "count")) do
-        anyPrompt = true
-        lines[#lines + 1] = string.format("  %s  x%d", e.key, e.val.count)
-        lines[#lines + 1] = "      e.g. " .. e.val.example
-    end
-    if not anyPrompt then lines[#lines + 1] = "  (none)" end
-    lines[#lines + 1] = ""
-    lines[#lines + 1] = "-- Most common names (numbers stripped, top 40) --"
-    for _, e in ipairs(topN(names, 40)) do lines[#lines + 1] = string.format("  %-28s %d", e.key, e.val) end
-end
-
-local function animalInfo(lines: any)
-    lines[#lines + 1] = "-- My animal --"
-    local char = LocalPlayer.Character
-    if not char then lines[#lines + 1] = "  (no character)"; return end
-    local okD, diet = pcall(getLocalDiet)
-    lines[#lines + 1] = "  character: " .. char.Name .. "   diet (script): " .. tostring(okD and diet or "?")
-    local all = attrText(char, 80)
-    lines[#lines + 1] = "  attributes:" .. (all ~= "" and all or " (none)")
-    local hum = char:FindFirstChildOfClass("Humanoid")
-    local root = char:FindFirstChild("HumanoidRootPart")
-    if hum then lines[#lines + 1] = string.format("  hipHeight=%.2f", hum.HipHeight) end
-    if root then lines[#lines + 1] = string.format("  rootSize=(%.1f,%.1f,%.1f)", root.Size.X, root.Size.Y, root.Size.Z) end
-    local okB, _, size = pcall(function() return char:GetBoundingBox() end)
-    if okB and size then lines[#lines + 1] = string.format("  boundingBox=(%.1f,%.1f,%.1f)", size.X, size.Y, size.Z) end
-end
-
-local function header(title: string): any
-    return {
-        "==== Stimmy diagnostics: " .. title .. " ====",
-        "time: " .. os.date("%Y-%m-%d %H:%M:%S") .. "   placeId=" .. tostring(game.PlaceId),
-        "",
-    }
-end
-
-local function saveReport(prefix: string, lines: any): (any, boolean, number)
-    local text = table.concat(lines, "\n")
-    local savedPath
-    if FS_OK and type(makefolder) == "function" and type(isfolder) == "function" then
-        if not isfolder(ROOT_DIR) then pcall(makefolder, ROOT_DIR) end
-        local folder = ROOT_DIR .. "/Diagnostics"
-        if not isfolder(folder) then pcall(makefolder, folder) end
-        local path = string.format("%s/%s_%d.txt", folder, prefix, os.time())
-        if pcall(writefile, path, text) then savedPath = path end
-    end
-    local copied = false
-    local clip = env.setclipboard or env.toclipboard
-    if type(clip) == "function" then copied = pcall(clip, text) end
-    return savedPath, copied, #text
-end
-
-local function announce(label: string, savedPath: any, copied: any, chars: any)
-    if savedPath or copied then
-        local where = {}
-        if savedPath then where[#where + 1] = "saved to your executor's workspace folder: " .. savedPath end
-        if copied then where[#where + 1] = "copied to clipboard" end
-        notify(label .. " done", table.concat(where, " | ") .. string.format(" (%d characters)", chars), 10)
-    else
-        notify(label .. " failed", "Could not write a file or use the clipboard in this executor.", 8)
-    end
-end
-
-local function findMainAssets(): (any, string?)
-    local direct = workspace:FindFirstChild("MainAssets")
-    if direct then return direct, "Workspace" end
-    for _, child in ipairs(workspace:GetChildren()) do
-        if child.Name:lower() == "mainassets" then return child, "Workspace" end
-    end
-    local deep = workspace:FindFirstChild("MainAssets", true)
-    if deep then return deep, "Workspace (nested)" end
-    local rs = game:GetService("ReplicatedStorage"):FindFirstChild("MainAssets", true)
-    if rs then return rs, "ReplicatedStorage" end
-    return nil
-end
-
-local function runMainAssets()
-    local root, where = findMainAssets()
-    local lines = header("MainAssets")
-    if not root then
-        lines[#lines + 1] = "MainAssets was NOT found in Workspace or ReplicatedStorage."
-        lines[#lines + 1] = ""
-        lines[#lines + 1] = "-- Workspace children --"
-        for _, child in ipairs(workspace:GetChildren()) do
-            lines[#lines + 1] = string.format("  %s [%s]  (%d children)", child.Name, child.ClassName, #child:GetChildren())
-        end
-        announce("MainAssets dump", saveReport("MainAssets_NOT_FOUND", lines))
-        return
-    end
-    lines[#lines + 1] = "found in: " .. where .. "  path: " .. root:GetFullName()
-    lines[#lines + 1] = ""
-    animalInfo(lines)
-    lines[#lines + 1] = ""
-    lines[#lines + 1] = "==== STATISTICS (whole folder) ===="
-    dumpStats(root, lines)
-    lines[#lines + 1] = ""
-    lines[#lines + 1] = "==== TREE (repeated siblings grouped; only the first of each group is opened) ===="
-    lines[#lines + 1] = describe(root)
-    dumpTree(root, lines)
-    announce("MainAssets dump", saveReport("MainAssets", lines))
-end
-
--- ---- prompts near the player + what they are attached to (stand next to the tree/bush first) ----
-local function worldPos(inst: any): any
-    if not inst then return nil end
-    if inst:IsA("BasePart") then return inst.Position end
-    if inst:IsA("Attachment") then return inst.WorldPosition end
-    if inst:IsA("Model") then
-        local ok, cf = pcall(function() return inst:GetPivot() end)
-        if ok and cf then return cf.Position end
-    end
-    return nil
-end
-
-local function runNearby()
-    local char = LocalPlayer.Character
-    local root = char and char:FindFirstChild("HumanoidRootPart")
-    local lines = header("Nearby prompts + my animal")
-    animalInfo(lines)
-    lines[#lines + 1] = ""
-    if not root then
-        lines[#lines + 1] = "No character root, cannot look for nearby prompts."
-        announce("Nearby dump", saveReport("Nearby", lines))
-        return
-    end
-    local radius = 80
-    local found, scanned = {}, 0
-    for _, inst in ipairs(workspace:GetDescendants()) do
-        scanned += 1
-        if inst:IsA("ProximityPrompt") then
-            local pos = worldPos(inst.Parent)
-            if pos then
-                local dist = (pos - root.Position).Magnitude
-                if dist <= radius then found[#found + 1] = { prompt = inst, dist = dist } end
-            end
-        end
-        breathe(scanned)
-    end
-    table.sort(found, function(a, b) return a.dist < b.dist end)
-    lines[#lines + 1] = string.format("-- ProximityPrompts within %d studs (nearest first, max 40) --", radius)
-    if #found == 0 then lines[#lines + 1] = "  (none)" end
-    for i, e in ipairs(found) do
-        if i > 40 then lines[#lines + 1] = string.format("  ... +%d more", #found - 40); break end
-        lines[#lines + 1] = string.format("  [%.1f studs] %s", e.dist, e.prompt:GetFullName())
-        lines[#lines + 1] = "      " .. describe(e.prompt)
-        local node, depth = e.prompt.Parent, 0
-        while node and node ~= workspace and depth < 8 do
-            lines[#lines + 1] = "      ^ " .. describe(node)
-            node = node.Parent
-            depth += 1
-        end
-    end
-    announce("Nearby dump", saveReport("Nearby", lines))
-end
-
-local function guarded(label: string, fn: any)
-    if busy then notify("Diagnostics", "Another dump is still running.", 4); return end
-    busy = true
-    notify("Diagnostics", label .. ": scanning, this can take a few seconds...", 5)
-    task.spawn(function()
-        local ok, err = pcall(fn)
-        busy = false
-        if not ok then notify("Diagnostics error", short(err, 120), 8) end
-    end)
-end
-
-MiscTab:Button({
-    Title = "Dump MainAssets (file + clipboard)",
-    Callback = function() guarded("MainAssets", runMainAssets) end,
-})
-
-MiscTab:Button({
-    Title = "Dump Nearby Prompts + My Animal",
-    Callback = function() guarded("Nearby", runNearby) end,
-})
-end
-env.stimmyScope24()
-env.stimmyScope24 = nil
 end
 env.StimmyMiscTabScope()
 env.StimmyMiscTabScope = nil
@@ -8038,6 +8084,95 @@ ConfigTab:Button({
         end
     end,
 })
+
+env.stimmyScopeAutoSave = function() -- Auto Save gets its own register frame.
+-- Auto Save: while on, every change to a setting is written straight back to the config that is loaded.
+local autoSavePath = DIR .. "/auto_save.json"
+local AutoSave = { enabled = false }
+if FS_OK and isfile(autoSavePath) then
+    local okRead, rawSave = pcall(readfile, autoSavePath)
+    if okRead then
+        local okDecode, saveData = pcall(function() return HttpService:JSONDecode(rawSave) end)
+        if okDecode and type(saveData) == "table" then AutoSave.enabled = saveData.enabled == true end
+    end
+end
+
+local function saveAutoSavePref()
+    if not FS_OK then return end
+    ensureDir()
+    pcall(writefile, autoSavePath, HttpService:JSONEncode({ enabled = AutoSave.enabled }))
+end
+
+-- A text fingerprint of every setting, so a change can be noticed cheaply.
+local function signatureOf(value, depth)
+    local kind = type(value)
+    if kind == "table" then
+        if depth > 4 then return "{...}" end
+        local keys = {}
+        for key in pairs(value) do keys[#keys + 1] = key end
+        table.sort(keys, function(x, y) return tostring(x) < tostring(y) end)
+        local parts = {}
+        for _, key in ipairs(keys) do
+            parts[#parts + 1] = tostring(key) .. "=" .. signatureOf(value[key], depth + 1)
+        end
+        return "{" .. table.concat(parts, ",") .. "}"
+    elseif kind == "function" then
+        return "fn"
+    end
+    return kind .. ":" .. tostring(value)
+end
+
+ConfigTab:Toggle({
+    Title = "Auto Save",
+    Value = AutoSave.enabled,
+    Callback = function(v)
+        v = v == true
+        if v == AutoSave.enabled then return end
+        AutoSave.enabled = v
+        saveAutoSavePref()
+        if v then
+            if LoadedConfigName ~= "" then
+                notify("Auto Save on", "Changes are saved to " .. LoadedConfigName)
+            else
+                notify("Auto Save on", "Load or create a config first, changes are saved to the loaded one")
+            end
+        else
+            notify("Auto Save off", "Settings are no longer saved automatically")
+        end
+    end,
+})
+
+task.spawn(function()
+    local savedSig, pendingSig, watching
+    while alive do
+        task.wait(1)
+        local busySince = env.StimmyConfigBusy
+        local loading = busySince and tick() - busySince < 30
+        local name = LoadedConfigName
+        if not (AutoSave.enabled and ConfigReady and FS_OK) or loading or name == "" or not isfile(configPath(name)) then
+            -- off, loading, or no config to save into: start over from the current settings next time
+            savedSig, pendingSig, watching = nil, nil, nil
+        else
+            local sig = signatureOf(Values, 0)
+            if watching ~= name or savedSig == nil then
+                -- a newly loaded config is the baseline, never something to write back
+                watching, savedSig, pendingSig = name, sig, nil
+            elseif sig == savedSig then
+                pendingSig = nil
+            elseif sig ~= pendingSig then
+                pendingSig = sig -- changed: wait for it to settle (for example while a slider is dragged)
+            else
+                savedSig, pendingSig = sig, nil
+                if not saveConfig(name, true) then
+                    notify("Auto Save failed", "Could not write " .. name)
+                end
+            end
+        end
+    end
+end)
+end
+env.stimmyScopeAutoSave()
+env.stimmyScopeAutoSave = nil
 
 ConfigTab:Button({
     Title = "Delete Config",
