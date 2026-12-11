@@ -7955,6 +7955,341 @@ end
 env.stimmyScope23()
 env.stimmyScope23 = nil
 
+env.stimmyScopeQuestDiag = function() -- Quick Quest page diagnostics, in its own register frame.
+MiscTab:Section({ Title = "Diagnostics" })
+
+-- Read-only: finds the quick quest screen in PlayerGui, writes down every quest row (title, progress text, bars,
+-- buttons), lists quest / reward remotes, and dumps the screen's structure last. Open the quest page first.
+local QUEST_TITLES = {
+    ["move"] = true, ["drink water"] = true, ["special attack"] = true, ["attack"] = true, ["eat grass"] = true,
+}
+local TAB_TITLES = { quick = true, daily = true, weekly = true }
+local REMOTE_WORDS = { "quest", "reward", "claim", "task", "mission", "daily", "weekly", "objective", "challenge",
+    "quick" }
+local MAX_LINES = 4000
+
+local function isText(inst)
+    return inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox")
+end
+
+local function clean(text)
+    return (tostring(text):gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""))
+end
+
+local function shortPath(inst)
+    local full = inst:GetFullName()
+    local cut = full:find("PlayerGui", 1, true)
+    return cut and full:sub(cut) or full
+end
+
+local function relativePath(node, base)
+    local full, baseFull = node:GetFullName(), base:GetFullName()
+    if full:sub(1, #baseFull + 1) == baseFull .. "." then return full:sub(#baseFull + 2) end
+    return full
+end
+
+local function effectivelyVisible(inst)
+    local node = inst
+    while node do
+        if node:IsA("GuiObject") and not node.Visible then return false end
+        if node:IsA("ScreenGui") and not node.Enabled then return false end
+        node = node.Parent
+    end
+    return true
+end
+
+local function describe(inst)
+    local parts = { "[" .. inst.ClassName .. "] " .. inst.Name }
+    if inst:IsA("GuiObject") then
+        local s = inst.Size
+        parts[#parts + 1] = string.format("visible=%s size=(%.2f,%d | %.2f,%d) abs=%.0fx%.0f", tostring(inst.Visible),
+            s.X.Scale, s.X.Offset, s.Y.Scale, s.Y.Offset, inst.AbsoluteSize.X, inst.AbsoluteSize.Y)
+    elseif inst:IsA("ScreenGui") then
+        parts[#parts + 1] = "enabled=" .. tostring(inst.Enabled)
+    end
+    if isText(inst) then parts[#parts + 1] = 'text="' .. clean(inst.Text) .. '"' end
+    if inst:IsA("ValueBase") then parts[#parts + 1] = "value=" .. tostring(inst.Value) end
+    local okAttr, attrs = pcall(function() return inst:GetAttributes() end)
+    if okAttr and attrs then
+        local names = {}
+        for name in pairs(attrs) do names[#names + 1] = name end
+        table.sort(names)
+        for _, name in ipairs(names) do
+            parts[#parts + 1] = "@" .. name .. "=" .. tostring(attrs[name])
+        end
+    end
+    return table.concat(parts, " | ")
+end
+
+-- the lowest instance that contains every instance in the list (or nil)
+local function commonAncestor(list)
+    local node = list[1]
+    for i = 2, #list do
+        while node and not (list[i] == node or list[i]:IsDescendantOf(node)) do node = node.Parent end
+    end
+    return node
+end
+
+local function runQuestDiagnostics()
+    local lines = {}
+    local function add(text)
+        if #lines < MAX_LINES then
+            lines[#lines + 1] = text
+        elseif #lines == MAX_LINES then
+            lines[#lines + 1] = "... output cut off at " .. MAX_LINES .. " lines ..."
+        end
+    end
+    local function section(title, fn)
+        add("")
+        add("==== " .. title .. " ====")
+        local ok, err = pcall(fn)
+        if not ok then add("(this section failed: " .. tostring(err) .. ")") end
+    end
+
+    local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    local questTitles, tabTitles, otherHits = {}, {}, {}
+    local pageRoot
+
+    -- the top-level ScreenGui an instance lives in
+    local function screenGuiOf(inst)
+        local node = inst
+        while node and node.Parent ~= playerGui do node = node.Parent end
+        return node
+    end
+
+    section("General", function()
+        add("time: " .. tostring(os.date("%Y-%m-%d %H:%M:%S")))
+        add("player: " .. LocalPlayer.Name .. " (" .. tostring(LocalPlayer.UserId) .. ")")
+        add("place: " .. tostring(game.PlaceId))
+        add("PlayerGui found: " .. tostring(playerGui ~= nil))
+    end)
+    if not playerGui then return table.concat(lines, "\n"), 0, false end
+
+    section("ScreenGuis in PlayerGui", function()
+        for _, gui in ipairs(playerGui:GetChildren()) do
+            local count = #gui:GetDescendants()
+            if gui:IsA("ScreenGui") then
+                add(string.format("%s | enabled=%s | %d descendants", gui.Name, tostring(gui.Enabled), count))
+            else
+                add(string.format("%s (%s) | %d descendants", gui.Name, gui.ClassName, count))
+            end
+        end
+    end)
+
+    section("Text that looks like the quest page", function()
+        for _, item in ipairs(playerGui:GetDescendants()) do
+            if isText(item) then
+                local text = clean(item.Text):lower()
+                if QUEST_TITLES[text] then
+                    questTitles[#questTitles + 1] = item
+                elseif TAB_TITLES[text] then
+                    tabTitles[#tabTitles + 1] = item
+                elseif text:find("quest", 1, true) or text:find("quick", 1, true) then
+                    otherHits[#otherHits + 1] = item
+                end
+            end
+        end
+        for _, item in ipairs(tabTitles) do
+            add(string.format("tab    | %s | shown=%s | %s", clean(item.Text), tostring(effectivelyVisible(item)),
+                shortPath(item)))
+        end
+        for _, item in ipairs(questTitles) do
+            add(string.format("quest  | %s | shown=%s | %s", clean(item.Text), tostring(effectivelyVisible(item)),
+                shortPath(item)))
+        end
+        for index, item in ipairs(otherHits) do
+            if index > 10 then
+                add("other  | ... " .. (#otherHits - 10) .. " more")
+                break
+            end
+            add(string.format("other  | %s | shown=%s | %s", clean(item.Text):sub(1, 60),
+                tostring(effectivelyVisible(item)), shortPath(item)))
+        end
+    end)
+
+    section("Quest page root", function()
+        -- 1) a ScreenGui named like "quick tasks"
+        for _, gui in ipairs(playerGui:GetChildren()) do
+            local lower = gui.Name:lower()
+            if lower:find("quicktask", 1, true) or (lower:find("quick", 1, true) and lower:find("task", 1, true)) then
+                pageRoot = gui
+                add("chosen by its name")
+                break
+            end
+        end
+        -- 2) otherwise the ScreenGui that holds the most tab names and quest titles
+        if not pageRoot then
+            local score, best, bestScore = {}, nil, 0
+            for _, item in ipairs(tabTitles) do
+                local gui = screenGuiOf(item)
+                score[gui] = (score[gui] or 0) + 2
+            end
+            for _, item in ipairs(questTitles) do
+                local gui = screenGuiOf(item)
+                score[gui] = (score[gui] or 0) + 1
+            end
+            for gui, value in pairs(score) do
+                if value > bestScore then best, bestScore = gui, value end
+            end
+            if best and bestScore >= 3 then
+                local anchors = {}
+                for _, item in ipairs(tabTitles) do
+                    if item:IsDescendantOf(best) then anchors[#anchors + 1] = item end
+                end
+                for _, item in ipairs(questTitles) do
+                    if item:IsDescendantOf(best) then anchors[#anchors + 1] = item end
+                end
+                pageRoot = commonAncestor(anchors) or best
+                add("chosen by the text inside it (score " .. bestScore .. ")")
+            end
+        end
+        if pageRoot then
+            add("path: " .. shortPath(pageRoot))
+            add("class: " .. pageRoot.ClassName .. " | shown: " .. tostring(effectivelyVisible(pageRoot))
+                .. " | descendants: " .. #pageRoot:GetDescendants())
+        else
+            add("no quest screen found: open the quest page (Quick tab) and press the button again")
+        end
+    end)
+
+    section("Quest rows", function()
+        if not pageRoot then
+            add("no page root")
+            return
+        end
+        local foundContainer = false
+        for _, container in ipairs(pageRoot:GetDescendants()) do
+            if container.Name:lower() == "rows" then
+                foundContainer = true
+                add("rows container: " .. shortPath(container) .. " | shown=" .. tostring(effectivelyVisible(container)))
+                for _, row in ipairs(container:GetChildren()) do
+                    if row:IsA("GuiObject") then
+                        add("")
+                        add("row: " .. row.Name .. " | " .. describe(row))
+                        for _, node in ipairs(row:GetDescendants()) do
+                            local rel = relativePath(node, row)
+                            local lowerName = node.Name:lower()
+                            if isText(node) then
+                                add(string.format("    text   %-34s | text=\"%s\" | shown=%s | %s", rel,
+                                    clean(node.Text), tostring(effectivelyVisible(node)), node.ClassName))
+                            end
+                            if node:IsA("GuiButton") then
+                                add(string.format("    button %-34s | %s | shown=%s", rel, node.ClassName,
+                                    tostring(effectivelyVisible(node))))
+                            end
+                            if node:IsA("GuiObject") and (lowerName:find("bar", 1, true)
+                                or lowerName:find("fill", 1, true)) then
+                                add(string.format("    bar    %-34s | width scale=%.3f offset=%d | shown=%s", rel,
+                                    node.Size.X.Scale, node.Size.X.Offset, tostring(effectivelyVisible(node))))
+                            end
+                            local okAttr, attrs = pcall(function() return node:GetAttributes() end)
+                            if okAttr and attrs and next(attrs) then
+                                add("    attrs  " .. rel .. " | " .. describe(node))
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if not foundContainer then add("no container named Rows found, see the structure section below") end
+    end)
+
+    section("Quest / reward remotes in ReplicatedStorage", function()
+        local RS = game:GetService("ReplicatedStorage")
+        local total, shown = 0, 0
+        for _, item in ipairs(RS:GetDescendants()) do
+            if item:IsA("RemoteEvent") or item:IsA("RemoteFunction") or item:IsA("UnreliableRemoteEvent") then
+                total += 1
+                local lower = item.Name:lower()
+                for _, word in ipairs(REMOTE_WORDS) do
+                    if lower:find(word, 1, true) then
+                        shown += 1
+                        add(item.ClassName .. " | " .. item:GetFullName())
+                        break
+                    end
+                end
+            end
+        end
+        add(string.format("(%d remotes in total, %d match quest/reward words)", total, shown))
+    end)
+
+    section("Player data that might hold quest progress", function()
+        local okAttr, attrs = pcall(function() return LocalPlayer:GetAttributes() end)
+        if okAttr and attrs then
+            local names = {}
+            for name in pairs(attrs) do names[#names + 1] = name end
+            table.sort(names)
+            for _, name in ipairs(names) do add("player attribute: " .. name .. " = " .. tostring(attrs[name])) end
+        end
+        for _, child in ipairs(LocalPlayer:GetChildren()) do
+            if child.ClassName ~= "PlayerGui" and child.ClassName ~= "Backpack" and child.ClassName ~= "PlayerScripts" then
+                local lower = child.Name:lower()
+                local relevant = false
+                for _, word in ipairs(REMOTE_WORDS) do
+                    if lower:find(word, 1, true) then relevant = true break end
+                end
+                add("player child: [" .. child.ClassName .. "] " .. child.Name
+                    .. (child:IsA("ValueBase") and (" = " .. tostring(child.Value)) or ""))
+                if relevant then
+                    for _, inner in ipairs(child:GetDescendants()) do
+                        add("    " .. describe(inner))
+                    end
+                end
+            end
+        end
+    end)
+
+    -- last, because it is the longest part
+    section("Quest page structure (every descendant)", function()
+        if not pageRoot then
+            add("no page root")
+            return
+        end
+        local function walk(node, depth)
+            add(string.rep("  ", depth) .. describe(node))
+            for _, child in ipairs(node:GetChildren()) do
+                if #lines > MAX_LINES then return end
+                walk(child, depth + 1)
+            end
+        end
+        walk(pageRoot, 0)
+    end)
+
+    return table.concat(lines, "\n"), #lines, pageRoot ~= nil
+end
+
+MiscTab:Button({
+    Title = "Dump Quick Quests",
+    Callback = function()
+        local ok, text, lineCount, found = pcall(runQuestDiagnostics)
+        if not ok then
+            notify("Quick quest diagnostics", "Failed: " .. tostring(text), 6)
+            return
+        end
+        local saved
+        if FS_OK and type(makefolder) == "function" and type(isfolder) == "function" then
+            if not isfolder(ROOT_DIR) then pcall(makefolder, ROOT_DIR) end
+            if not isfolder(ROOT_DIR .. "/Diagnostics") then pcall(makefolder, ROOT_DIR .. "/Diagnostics") end
+            local path = ROOT_DIR .. "/Diagnostics/quick_quests_" .. tostring(os.time()) .. ".txt"
+            if pcall(writefile, path, text) then saved = path end
+        end
+        local copied = type(setclipboard) == "function" and pcall(setclipboard, text)
+        local where = {}
+        if saved then where[#where + 1] = "saved to " .. saved end
+        if copied then where[#where + 1] = "copied to clipboard" end
+        if #where == 0 then
+            warn(text)
+            where[1] = "printed to the console (no file access)"
+        end
+        notify("Quick quest diagnostics",
+            (found and "Found the quest page: " or "Quest page NOT found (open it first): ") .. lineCount
+                .. " lines, " .. table.concat(where, ", "), 8)
+    end,
+})
+end
+env.stimmyScopeQuestDiag()
+env.stimmyScopeQuestDiag = nil
+
 end
 env.StimmyMiscTabScope()
 env.StimmyMiscTabScope = nil
